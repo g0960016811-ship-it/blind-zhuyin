@@ -1,0 +1,32 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build / packaging outputs
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Raw downloaded dictionary source files (regenerate via scripts/build_dict.py)
+data/raw/
+
+# Local user databases & logs (never commit personal typing data)
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.log
+
+# Tooling / IDE
+.pytest_cache/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
