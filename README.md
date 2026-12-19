@@ -1,17 +1,28 @@
 # BlindZhuyin 盲打注音容錯輸入助手
 
 專為**無注音標示（無刻）外接鍵盤**（特別適合 60% / 65% 磁軸與機械鍵盤）打造的 Windows 全系統盲打容錯輸入工具。
-免安裝、常駐系統匣，支援 LINE、Chrome、Word、VS Code、Discord 等所有桌面軟體。
+一鍵安裝、免裝 Python、常駐系統匣，支援 LINE、Chrome、Word、VS Code、Discord 等所有桌面軟體。
 
 ---
 
-## 快速下載（免裝 Python）
+## 快速下載與一鍵安裝（免裝 Python）
 
-1. 前往本專案的 **[Releases 頁面](../../releases/latest)**，下載 **`BlindZhuyin-v1.0.0-Windows.zip`**。
-2. 解壓縮後，雙擊 **`BlindZhuyin.exe`** 即可直接啟動（右下角系統匣會出現小圓點圖示）。
-3. 若 Windows 出現 SmartScreen 藍框提示「Windows 已保護您的電腦」：因為這是免費開源的個人小工具、未購買付費程式碼簽章憑證，點選 **「其他資訊」→「仍要執行」** 即可（完整原始碼皆公開在本倉庫供檢視）。
+1. 前往本專案的 **[Releases 頁面](../../releases/latest)**，下載 **`BlindZhuyin-v1.1.0-Windows-Installer.zip`**。
+2. **先解壓縮整個壓縮檔**到任意資料夾。
+3. 雙擊執行裡面的 **`點我一鍵安裝.bat`**，程式會自動幫你：
+   - 安裝到 `%LOCALAPPDATA%\BlindZhuyin\`（不須系統管理員權限）
+   - 建立**桌面捷徑**、**開始功能表捷徑**與**開機自動啟動**
+   - 直接啟動 BlindZhuyin（右下角系統匣會出現小圓點圖示）
+4. 若 Windows 跳出 SmartScreen 藍框「Windows 已保護您的電腦」：因為本工具為免費開源、未購買商業簽章憑證，點選 **「其他資訊」→「仍要執行」** 即可（完整原始碼公開於本倉庫）。
+5. 想移除時，雙擊資料夾內的 **`點我移除盲打注音.bat`** 即可乾淨卸載（可選擇是否保留個人學習資料）。
 
-> **建議設定**：在右鍵選單 →「設定與習慣分析...」中可勾選 **開機自動啟動**，重開機也會自動常駐。
+---
+
+## 自動更新提示（一鍵升級不掉資料）
+
+- **啟動時自動檢查更新**：作者發布新版後，所有使用者的 BlindZhuyin 會自動跳出暗色更新視窗，顯示版本與更新內容。
+- **一鍵自動更新**：點擊「立即一鍵自動更新」，程式會自動下載新版、覆蓋執行檔並重啟，**你的個人學習資料與設定 100% 完整保留**。
+- 也可隨時從右下角系統匣右鍵 →「**檢查更新...**」，或設定視窗 →「基本設定」手動檢查／開關自動更新提示。
 
 ---
 
@@ -63,49 +74,31 @@
 
 ## 隱私與資料說明
 
-- 預設為 **100% 離線運作**，不會記錄或上傳你的輸入內容。
+- 預設為 **100% 離線運作**，不會記錄或上傳你的輸入內容（僅自動檢查更新時會向 GitHub Releases API 查詢最新公開版本號）。
 - 個人設定與學習資料保存於：`%APPDATA%\BlindZhuyin\`（`config.json`、`user_profile.db`、`keyboard_profiles.json`），刪除該資料夾即可完全重置。
 - 若你自行填入第三方 API Key（如 Gemini / OpenAI 相容端點），Key 僅保存在你本機的 `config.json` 中，請勿上傳或分享自己的設定檔。
 
 ---
 
-## 從原始碼執行與打包
-
-需要 **Windows 10/11** 與 **Python 3.11+**：
+## 作者發布新版 & 開發者打包
 
 ```powershell
 # 安裝依賴
 pip install -r requirements.txt
 
-# 啟動（含終端機訊息）
+# 啟動（含終端機訊息） / 無主控台背景啟動
 python run.py
-
-# 無主控台背景啟動
 pythonw run.pyw
-
-# 啟動並直接開啟設定視窗
-python run.py --settings
-
-# 自我檢查與效能測試
-python run.py --self-check
 
 # 執行單元測試
 python -m unittest discover -s tests -v
-```
 
-### 打包成獨立 `.exe`
-
-```powershell
+# 打包「一鍵安裝資源包」dist\BlindZhuyin-vX.Y.Z-Windows-Installer.zip
 pip install pyinstaller
-python -m PyInstaller --clean --noconfirm BlindZhuyin.spec
-```
+python scripts/build_release_pack.py
 
-輸出檔案位於 `dist\BlindZhuyin.exe`。
-
-### 重新下載與編譯詞庫
-
-```powershell
-python scripts/build_dict.py --force
+# 作者一鍵發布新版本並推播更新提示給所有使用者
+發布新版本更新.bat
 ```
 
 ---

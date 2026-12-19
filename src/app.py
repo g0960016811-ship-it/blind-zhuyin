@@ -37,6 +37,9 @@ from src.local_ai import LocalTypingAI
 from src.ui_candidate import FloatingCandidateBar
 from src.ui_learning_box import LearningStatusBox
 from src.ui_settings import SettingsWindow
+from src.ui_update import UpdateDialog
+from src.updater import UpdateInfo, check_for_updates_sync
+from src.version import __version__
 from src.win_hook import (
     VK_A,
     VK_BACK,
@@ -102,6 +105,8 @@ class BlindZhuyinApp:
         self.bar: Optional[FloatingCandidateBar] = None
         self.learning_box: Optional[LearningStatusBox] = None
         self.settings: Optional[SettingsWindow] = None
+        self._update_dialog: Optional[UpdateDialog] = None
+        self._update_check_in_flight: bool = False
         self._quitting = False
 
         # Active keyboard profile state (safe now that UI attributes are initialized to None!)
@@ -863,6 +868,58 @@ class BlindZhuyinApp:
         if self.root:
             self.root.after(0, self.shutdown)
 
+    def _on_skip_update_version(self, version: str) -> None:
+        self.config.skipped_update_version = version
+        self.config.save()
+
+    def _show_update_dialog(self, info: UpdateInfo) -> None:
+        if not self.root or self._quitting:
+            return
+        if self._update_dialog is not None:
+            self._update_dialog.close()
+        self._update_dialog = UpdateDialog(
+            root=self.root,
+            info=info,
+            on_skip_version=self._on_skip_update_version,
+            on_request_quit=self.shutdown,
+        )
+        self._update_dialog.show()
+
+    def _check_updates_async(self, manual: bool = False) -> None:
+        if self._update_check_in_flight or self._quitting:
+            return
+        self._update_check_in_flight = True
+
+        def _worker() -> None:
+            try:
+                info, err = check_for_updates_sync(current_version=__version__)
+            finally:
+                self._update_check_in_flight = False
+
+            def _apply() -> None:
+                if self._quitting or not self.root:
+                    return
+                if err:
+                    if manual:
+                        from tkinter import messagebox
+
+                        messagebox.showwarning("無法檢查更新", f"連線至 GitHub 失敗：\n{err}", parent=self.root)
+                    return
+                if info is None:
+                    if manual:
+                        from tkinter import messagebox
+
+                        messagebox.showinfo("已是最新版本", f"BlindZhuyin 目前已是最新版本（v{__version__}）！", parent=self.root)
+                    return
+                if not manual and info.version == self.config.skipped_update_version:
+                    return
+                self._show_update_dialog(info)
+
+            if self.root and not self._quitting:
+                self.root.after(0, _apply)
+
+        threading.Thread(target=_worker, name="BlindZhuyin-UpdateCheck", daemon=True).start()
+
     def shutdown(self) -> None:
         if self._quitting:
             return
@@ -928,6 +985,7 @@ class BlindZhuyinApp:
             get_detected_keyboard=self.get_detected_keyboard,
             on_apply_keyboard_profile=lambda p: self.apply_keyboard_profile(p, persist=True),
             local_ai=self.local_ai,
+            on_check_update=lambda: self._check_updates_async(manual=True),
         )
 
         self._hook = GlobalKeyboardHook(
@@ -950,6 +1008,7 @@ class BlindZhuyinApp:
             is_learning_box_visible=lambda: bool(self.learning_box and self.learning_box.is_visible()),
             on_toggle_learning_box=lambda: self.root.after(0, self._toggle_learning_box) if self.root else None,
             on_device_change=lambda: self.root.after(0, self._schedule_device_rescan) if self.root else None,
+            on_check_update=lambda: self.root.after(0, lambda: self._check_updates_async(manual=True)) if self.root else None,
         )
         self._tray.start()
 
@@ -982,4 +1041,6 @@ class BlindZhuyinApp:
 
         self.root.after(8, self._poll_events)
         self.root.after(250, self._poll_windows_ime_state)
+        if self.config.auto_check_updates:
+            self.root.after(4000, lambda: self._check_updates_async(manual=False))
         self.root.mainloop()

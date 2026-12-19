@@ -58,6 +58,10 @@ class AppConfig:
     learning_box_collapsed: bool = True
     learning_box_edge_y: Optional[int] = None
 
+    # GitHub Releases auto-update notification
+    auto_check_updates: bool = True
+    skipped_update_version: str = ""
+
     def effective_gemini_key(self) -> str:
         return (self.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
 

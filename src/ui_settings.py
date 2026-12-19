@@ -21,6 +21,7 @@ from src.keyboard_detect import (
 from src.layout import get_active_profile_summary, key_display
 from src.learner import HabitLearner
 from src.lexicon import Lexicon
+from src.version import __version__
 
 
 class SettingsWindow:
@@ -42,6 +43,7 @@ class SettingsWindow:
         get_detected_keyboard: Optional[Callable[[], Optional[DetectedKeyboard]]] = None,
         on_apply_keyboard_profile: Optional[Callable[[KeyboardProfile], None]] = None,
         local_ai=None,
+        on_check_update: Optional[Callable[[], None]] = None,
     ) -> None:
         self.root = root
         self.config = config
@@ -57,6 +59,7 @@ class SettingsWindow:
         self._get_active_profile = get_active_profile
         self._get_detected_keyboard = get_detected_keyboard
         self._on_apply_keyboard_profile = on_apply_keyboard_profile
+        self._on_check_update = on_check_update
         self._win: Optional[tk.Toplevel] = None
         self._notebook: Optional[ttk.Notebook] = None
         self._lbl_kbd_detected: Optional[ttk.Label] = None
@@ -138,6 +141,13 @@ class SettingsWindow:
             f,
             text="開機自動啟動 BlindZhuyin（像內建輸入法一樣常駐系統匣）",
             variable=self._var_autostart,
+        ).pack(anchor="w", pady=(0, 4))
+
+        self._var_auto_update = tk.BooleanVar(value=bool(self.config.auto_check_updates))
+        ttk.Checkbutton(
+            f,
+            text="啟動時自動檢查更新（收到作者新版提示）",
+            variable=self._var_auto_update,
         ).pack(anchor="w", pady=(0, 8))
 
         # Injection mode
@@ -163,6 +173,10 @@ class SettingsWindow:
         ttk.Button(row_btn, text="重設候選列位置（跟隨游標）", command=self._on_reset_position).pack(
             side="left", padx=8
         )
+        if self._on_check_update is not None:
+            ttk.Button(row_btn, text=f"檢查更新 (v{__version__})", command=self._on_check_update).pack(
+                side="left", padx=(0, 8)
+            )
 
         # Custom phrases
         grp_ph = ttk.LabelFrame(f, text="自訂常用詞彙（可輸入大千鍵位或注音，以空白分隔）", padding=10)
@@ -191,6 +205,7 @@ class SettingsWindow:
         self.config.injection_mode = self._var_inj.get()
         self.config.sync_with_windows_ime = bool(self._var_sync_ime.get())
         self.config.right_shift_tap = bool(self._var_rshift.get())
+        self.config.auto_check_updates = bool(self._var_auto_update.get())
         self.config.save()
         ok, msg = set_autostart(bool(self._var_autostart.get()))
         self._on_config_saved()

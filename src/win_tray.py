@@ -65,6 +65,7 @@ CMD_SETTINGS = 1002
 CMD_TEST = 1003
 CMD_QUIT = 1004
 CMD_LEARNING_BOX = 1005
+CMD_CHECK_UPDATE = 1006
 
 
 def _make_png_rgba(size: int, fill_rgba: Tuple[int, int, int, int], ring_rgba: Tuple[int, int, int, int]) -> bytes:
@@ -263,6 +264,7 @@ class SystemTrayIcon:
         is_learning_box_visible: Optional[Callable[[], bool]] = None,
         on_toggle_learning_box: Optional[Callable[[], None]] = None,
         on_device_change: Optional[Callable[[], None]] = None,
+        on_check_update: Optional[Callable[[], None]] = None,
     ) -> None:
         self._is_enabled = is_enabled
         self._on_toggle = on_toggle
@@ -272,6 +274,7 @@ class SystemTrayIcon:
         self._is_learning_box_visible = is_learning_box_visible
         self._on_toggle_learning_box = on_toggle_learning_box
         self._on_device_change = on_device_change
+        self._on_check_update = on_check_update
 
         self._hwnd: Optional[int] = None
         self._dev_notify: Optional[int] = None
@@ -294,6 +297,8 @@ class SystemTrayIcon:
                 user32.AppendMenuW(menu, MF_STRING | lb_chk, CMD_LEARNING_BOX, "顯示按鍵學習狀態框")
             user32.AppendMenuW(menu, MF_STRING, CMD_SETTINGS, "設定與習慣分析...")
             user32.AppendMenuW(menu, MF_STRING, CMD_TEST, "開啟即時測試區")
+            if self._on_check_update is not None:
+                user32.AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, "檢查更新...")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, CMD_QUIT, "結束程式")
 
@@ -311,6 +316,8 @@ class SystemTrayIcon:
                 self._on_open_settings()
             elif cmd == CMD_TEST:
                 self._on_open_test()
+            elif cmd == CMD_CHECK_UPDATE and self._on_check_update is not None:
+                self._on_check_update()
             elif cmd == CMD_QUIT:
                 self._on_quit()
         finally:
