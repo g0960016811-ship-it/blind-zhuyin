@@ -176,6 +176,22 @@ class TestAppLogic(unittest.TestCase):
         self.assertEqual(work_dir, Path(fake_exe).resolve().parent)
         self.assertEqual(icon, Path(fake_exe).resolve())
 
+    def test_fresh_config_defaults_and_upgrade_skips_welcome(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            fresh_path = Path(td) / "fresh.json"
+            fresh = AppConfig.load(fresh_path)
+            self.assertFalse(fresh.auto_enable_on_external_keyboard)
+            self.assertFalse(fresh.first_run_guide_shown)
+
+            # Existing user upgrading from v1.0/v1.1.0 without first_run_guide_shown field
+            old_path = Path(td) / "old.json"
+            old_path.write_text(json.dumps({"auto_enable_on_external_keyboard": True}), encoding="utf-8")
+            upgraded = AppConfig.load(old_path)
+            self.assertTrue(upgraded.auto_enable_on_external_keyboard)
+            self.assertTrue(upgraded.first_run_guide_shown)
+
 
 if __name__ == "__main__":
     unittest.main()

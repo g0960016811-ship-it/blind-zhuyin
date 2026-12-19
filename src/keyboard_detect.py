@@ -190,6 +190,8 @@ _MOUSE_PATTERNS = re.compile(
 )
 _KEYBOARD_PATTERNS = re.compile(
     r"(win\s*60|win\s*68|aula|wooting|keychron|ducky|filco|leopold|akko|melgeek|nuphy|drunkdeer|"
+    r"logitech|razer|corsair|steelseries|hyperx|vgn|atk|monsgeek|royal\s*kludge|rk\d+|epomaker|cidoo|"
+    r"gmmk|glorious|realforce|hhkb|varmilo|ikbc|mistel|irocks|rog\s*azoth|rog\s*falchion|"
     r"apex\s*pro|huntsman|blackwidow|k6\d|k7\d|k8\d|60%|65%|75%|he\b|magnetic|mechanical|keyboard)",
     re.IGNORECASE,
 )

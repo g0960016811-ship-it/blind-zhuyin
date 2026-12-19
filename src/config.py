@@ -26,7 +26,7 @@ class AppConfig:
 
     # External keyboard auto-detection & physical geometry
     auto_detect_keyboard: bool = True
-    auto_enable_on_external_keyboard: bool = True
+    auto_enable_on_external_keyboard: bool = False
     active_keyboard_profile_id: str = ""
     active_keyboard_override_name: str = ""
     debounce_ms_override: Optional[int] = None
@@ -62,6 +62,9 @@ class AppConfig:
     auto_check_updates: bool = True
     skipped_update_version: str = ""
 
+    # Onboarding quick-start guide (shown once on brand-new installations)
+    first_run_guide_shown: bool = False
+
     def effective_gemini_key(self) -> str:
         return (self.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
 
@@ -94,6 +97,9 @@ class AppConfig:
             return cls()
         known = {f.name for f in cls.__dataclass_fields__.values()}
         filtered = {k: v for k, v in data.items() if k in known}
+        # Existing users upgrading from earlier versions skip the brand-new welcome popup
+        if "first_run_guide_shown" not in data:
+            filtered["first_run_guide_shown"] = True
         return cls(**filtered)
 
     def save(self, path: Optional[Path | str] = None) -> None:

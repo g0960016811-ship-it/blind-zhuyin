@@ -864,6 +864,31 @@ class BlindZhuyinApp:
         if self.root:
             self.root.after(0, lambda: self.settings.show(tab) if self.settings else None)
 
+    def _show_first_run_welcome(self) -> None:
+        if self._quitting or not self.root or self.config.first_run_guide_shown:
+            return
+        self.config.first_run_guide_shown = True
+        self.config.save()
+        if self.bar:
+            self.bar.show_toast(
+                "● BlindZhuyin 已啟動！維持微軟注音「中」直接打字即可",
+                active=self.is_effectively_active(),
+                duration_ms=3500,
+            )
+        from tkinter import messagebox
+
+        messagebox.showinfo(
+            "BlindZhuyin 已啟動 — 快速上手",
+            "BlindZhuyin 已經在背景啟動囉！\n\n"
+            "【重要】它不是獨立輸入法，不用按 Win + 空白鍵 找新選項！\n\n"
+            "1. 維持在 Windows 原本的「微軟注音（中）」直接打字，就會自動出現容錯候選列。\n"
+            "2. 切換到「中」時：右下角圖示與螢幕右側小箭頭 ‹ 會亮綠燈。\n"
+            "3. 切換到「英」時：燈號轉灰，100% 放行正常打英文。\n"
+            "4. 若右下角沒看到圖示，請點工作列右邊的「^」展開箭頭；按右鍵可開啟「設定與習慣分析」或「即時測試區」。\n"
+            "5. 若你是用筆電內建鍵盤，現在也能直接使用；如需「拔掉外接鍵盤就自動暫停」，可到設定的「鍵盤偵測與鍵位」勾選。",
+            parent=self.root,
+        )
+
     def _quit_threadsafe(self) -> None:
         if self.root:
             self.root.after(0, self.shutdown)
@@ -1041,6 +1066,8 @@ class BlindZhuyinApp:
 
         self.root.after(8, self._poll_events)
         self.root.after(250, self._poll_windows_ime_state)
+        if not self.config.first_run_guide_shown:
+            self.root.after(1200, self._show_first_run_welcome)
         if self.config.auto_check_updates:
             self.root.after(4000, lambda: self._check_updates_async(manual=False))
         self.root.mainloop()
