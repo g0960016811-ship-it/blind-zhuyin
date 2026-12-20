@@ -11,8 +11,10 @@ from src.layout import apply_keyboard_profile
 from src.learner import HabitLearner
 from src.win_hook import (
     VK_OEM_4,
+    VK_OEM_5,
     VK_OEM_6,
     VK_OEM_PLUS,
+    VK_PRIOR,
     VK_TAB,
     KeyEvent,
     apply_win11_rounded_style,
@@ -57,13 +59,16 @@ class TestAppLogic(unittest.TestCase):
                     self.assertTrue(app._selection_mode)
                     self.assertEqual(app._selected_idx, 1)
 
-                    # ']' and '=' move forward, '[' moves backward
+                    # ']' moves forward (1->2), '[' moves backward (2->1)
                     app._handle_key_event(KeyEvent(vk=VK_OEM_6, scan=0, ctrl=False, alt=False, shift=False, win=False))
                     self.assertEqual(app._selected_idx, 2)
                     app._handle_key_event(KeyEvent(vk=VK_OEM_4, scan=0, ctrl=False, alt=False, shift=False, win=False))
                     self.assertEqual(app._selected_idx, 1)
+                    # '=' flips to Page 2 (index 5) when multi-page, '\' flips back to Page 1 (index 0)
                     app._handle_key_event(KeyEvent(vk=VK_OEM_PLUS, scan=0, ctrl=False, alt=False, shift=False, win=False))
-                    self.assertEqual(app._selected_idx, 2)
+                    self.assertEqual(app._selected_idx, 5)
+                    app._handle_key_event(KeyEvent(vk=VK_OEM_5, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    self.assertEqual(app._selected_idx, 0)
 
                     # Pressing '2' in selection mode directly commits candidate #2
                     app._handle_key_event(KeyEvent(vk=0x32, scan=0, ctrl=False, alt=False, shift=False, win=False))
@@ -191,6 +196,50 @@ class TestAppLogic(unittest.TestCase):
             upgraded = AppConfig.load(old_path)
             self.assertTrue(upgraded.auto_enable_on_external_keyboard)
             self.assertTrue(upgraded.first_run_guide_shown)
+
+    def test_multipage_candidate_navigation_and_selection(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = self._make_app(td)
+            injected = []
+            try:
+                with patch("src.app.inject_text", side_effect=lambda txt, mode="unicode": injected.append(txt) or True):
+                    # Type 'u4' (ㄧˋ) — many homophones across multiple pages
+                    for ch in "u4":
+                        app._handle_key_event(KeyEvent(vk=ord(ch.upper()), scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    total = len(app._last_result.candidates)
+                    self.assertGreater(total, 15, f"Expected >15 candidates for u4, got {total}")
+
+                    # Press '=' to flip to Page 2 (index 5)
+                    app._handle_key_event(KeyEvent(vk=VK_OEM_PLUS, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    self.assertTrue(app._selection_mode)
+                    self.assertEqual(app._selected_idx, 5)
+
+                    # Press '\' and PageUp to test backward page flip
+                    app._handle_key_event(KeyEvent(vk=VK_OEM_5, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    self.assertEqual(app._selected_idx, 0)
+                    app._handle_key_event(KeyEvent(vk=VK_OEM_PLUS, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    self.assertEqual(app._selected_idx, 5)
+                    app._handle_key_event(KeyEvent(vk=VK_PRIOR, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    self.assertEqual(app._selected_idx, 0)
+
+                    # Flip to Page 2 again and press '2' -> commits global candidate index 6
+                    target_page2_item2 = app._last_result.candidates[6].text
+                    app._handle_key_event(KeyEvent(vk=VK_OEM_PLUS, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    app._handle_key_event(KeyEvent(vk=0x32, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    self.assertEqual(injected[-1], target_page2_item2)
+
+                    # Re-type 'u4', press Tab 5 times to cross onto Page 2 (index 5), then Alt+1 commits index 5
+                    for ch in "u4":
+                        app._handle_key_event(KeyEvent(vk=ord(ch.upper()), scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    target_page2_item1 = app._last_result.candidates[5].text
+                    for _ in range(5):
+                        app._handle_key_event(KeyEvent(vk=VK_TAB, scan=0, ctrl=False, alt=False, shift=False, win=False))
+                    self.assertEqual(app._selected_idx, 5)
+                    app._handle_key_event(KeyEvent(vk=0x31, scan=0, ctrl=False, alt=True, shift=False, win=False))
+                    self.assertEqual(injected[-1], target_page2_item1)
+            finally:
+                app.learner.close()
+                app.local_ai.close()
 
 
 if __name__ == "__main__":

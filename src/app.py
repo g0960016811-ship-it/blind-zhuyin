@@ -46,9 +46,13 @@ from src.win_hook import (
     VK_DOWN,
     VK_ESCAPE,
     VK_LEFT,
+    VK_NEXT,
     VK_OEM_4,
+    VK_OEM_5,
     VK_OEM_6,
+    VK_OEM_7,
     VK_OEM_PLUS,
+    VK_PRIOR,
     VK_RETURN,
     VK_RIGHT,
     VK_SPACE,
@@ -66,6 +70,9 @@ from src.win_hook import (
     show_info_box,
 )
 from src.win_tray import SystemTrayIcon
+
+
+CANDIDATES_PER_PAGE = 5
 
 
 class BlindZhuyinApp:
@@ -436,7 +443,11 @@ class BlindZhuyinApp:
                 VK_OEM_4,
                 VK_OEM_6,
                 VK_OEM_PLUS,
+                VK_PRIOR,
+                VK_NEXT,
             ):
+                return True
+            if not evt.shift and evt.vk in (VK_OEM_5, VK_OEM_7):
                 return True
             if sel_mode and not evt.shift and evt.vk in (0x31, 0x32, 0x33, 0x34, 0x35):
                 return True
@@ -553,7 +564,7 @@ class BlindZhuyinApp:
         else:
             existing_rest = [c for c in cands if c.text != text]
             ai_cand = SentenceCandidate(text=text, score=999.0, source="ai")
-            cands = [ai_cand] + existing_rest[:6]
+            cands = [ai_cand] + existing_rest[:79]
         self._last_result.candidates = cands
         self._selected_idx = 0
         self._ai_status = label
@@ -573,16 +584,17 @@ class BlindZhuyinApp:
             self._clear_composition()
             return
         self.ai.cancel_pending()
-        res = self.decoder.decode(comp, active_buffer=act, top_n=7)
+        res = self.decoder.decode(comp, active_buffer=act, top_n=80)
         if (
             self.config.ai_enabled
             and self.config.ai_provider == "local_ai"
             and len(res.candidates) >= 2
         ):
             raw_c = comp + ([act] if act else [])
-            res.candidates = self.local_ai.rerank_candidates(
-                res.candidates, raw_c, prev_char=self._last_committed_char, learner=self.learner
+            head = self.local_ai.rerank_candidates(
+                res.candidates[:12], raw_c, prev_char=self._last_committed_char, learner=self.learner
             )
+            res.candidates = head + res.candidates[12:]
         self._last_result = res
         self._selected_idx = 0
         self._selection_mode = False
@@ -687,6 +699,22 @@ class BlindZhuyinApp:
             self.learner.record_key_slip(del_key, new_key)
             self._refresh_learning_box()
 
+    def _turn_candidate_page(self, delta: int) -> None:
+        cands = self._last_result.candidates
+        total = len(cands)
+        if total <= 0:
+            return
+        total_pages = (total + CANDIDATES_PER_PAGE - 1) // CANDIDATES_PER_PAGE
+        if total_pages <= 1:
+            step = 1 if delta > 0 else -1
+            self._selected_idx = (self._selected_idx + step) % total
+        else:
+            cur_page = self._selected_idx // CANDIDATES_PER_PAGE
+            new_page = (cur_page + delta) % total_pages
+            self._selected_idx = new_page * CANDIDATES_PER_PAGE
+        self._selection_mode = True
+        self._refresh_bar()
+
     def _handle_key_event(self, evt: KeyEvent) -> None:
         if evt.is_ime_recheck:
             self._schedule_ime_recheck(35)
@@ -696,10 +724,11 @@ class BlindZhuyinApp:
             self._toggle_enabled()
             return
 
-        # Alt+1..5 direct candidate pick / Alt+A AI semantic refinement while composing
+        # Alt+1..5 direct candidate pick (on CURRENT page) / Alt+A AI semantic refinement while composing
         if evt.alt and self.is_composing():
             if evt.vk in (0x31, 0x32, 0x33, 0x34, 0x35):
-                idx = evt.vk - 0x31
+                page_start = (self._selected_idx // CANDIDATES_PER_PAGE) * CANDIDATES_PER_PAGE
+                idx = page_start + (evt.vk - 0x31)
                 if idx < len(self._last_result.candidates):
                     self._commit_candidate(idx)
                 return
@@ -752,10 +781,19 @@ class BlindZhuyinApp:
                 self._redecode()
             return
 
-        # 60% arrow-less candidate cycling: Down/Right/]/=/Tab forward, Up/Left/[/Shift+Tab backward
-        if evt.vk in (VK_DOWN, VK_RIGHT, VK_OEM_6, VK_OEM_PLUS) or (evt.vk == VK_TAB and not evt.shift):
+        # Whole-page candidate flip (60% arrow-less friendly: = / ' / PageDown next, \ / PageUp prev)
+        if not evt.shift and evt.vk in (VK_OEM_PLUS, VK_OEM_7, VK_NEXT):
+            self._turn_candidate_page(+1)
+            return
+
+        if not evt.shift and evt.vk in (VK_OEM_5, VK_PRIOR):
+            self._turn_candidate_page(-1)
+            return
+
+        # Item-by-item cycling across ALL pages: Down/Right/]/Tab forward, Up/Left/[/Shift+Tab backward
+        if evt.vk in (VK_DOWN, VK_RIGHT, VK_OEM_6) or (evt.vk == VK_TAB and not evt.shift):
             if self._last_result.candidates:
-                n = min(5, len(self._last_result.candidates))
+                n = len(self._last_result.candidates)
                 self._selection_mode = True
                 self._selected_idx = (self._selected_idx + 1) % n
                 self._refresh_bar()
@@ -763,15 +801,16 @@ class BlindZhuyinApp:
 
         if evt.vk in (VK_UP, VK_LEFT, VK_OEM_4) or (evt.vk == VK_TAB and evt.shift):
             if self._last_result.candidates:
-                n = min(5, len(self._last_result.candidates))
+                n = len(self._last_result.candidates)
                 self._selection_mode = True
                 self._selected_idx = (self._selected_idx - 1) % n
                 self._refresh_bar()
             return
 
-        # In selection mode, 1..5 immediately commit candidate #1..#5!
+        # In selection mode, 1..5 immediately commit candidate #1..#5 on the CURRENT page!
         if self._selection_mode and not evt.shift and evt.vk in (0x31, 0x32, 0x33, 0x34, 0x35):
-            idx = evt.vk - 0x31
+            page_start = (self._selected_idx // CANDIDATES_PER_PAGE) * CANDIDATES_PER_PAGE
+            idx = page_start + (evt.vk - 0x31)
             if idx < len(self._last_result.candidates):
                 self._commit_candidate(idx)
             return
@@ -981,6 +1020,7 @@ class BlindZhuyinApp:
             on_select_candidate=lambda idx: self._commit_candidate(idx),
             on_position_changed=self._on_position_changed,
             pinned_position=self.config.pinned_position,
+            on_page_change=self._turn_candidate_page,
         )
         self.learning_box = LearningStatusBox(
             root=self.root,

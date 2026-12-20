@@ -86,10 +86,12 @@ class FloatingCandidateBar:
         on_select_candidate: Callable[[int], None],
         on_position_changed: Callable[[int, int], None],
         pinned_position: Optional[List[int]] = None,
+        on_page_change: Optional[Callable[[int], None]] = None,
     ) -> None:
         self.root = root
         self._on_select = on_select_candidate
         self._on_pos_changed = on_position_changed
+        self._on_page_change = on_page_change
         self._pinned = list(pinned_position) if pinned_position and len(pinned_position) == 2 else None
         self._scale = max(1.0, min(2.5, root.winfo_fpixels("1i") / 96.0))
         self._visible = False
@@ -100,7 +102,7 @@ class FloatingCandidateBar:
         self._drag_origin: Optional[Tuple[int, int, int, int]] = None
         self._drag_moved = False
         self._last_state: Optional[tuple] = None
-        self._default_hint = "Tab選字 · Alt+1-5"
+        self._default_hint = "Tab選字 · =翻頁 · Alt+1-5"
 
         # Fonts (crisp native HDPI sizes)
         self._font_bpmf = tkfont.Font(family="Microsoft JhengHei UI", size=10, weight="bold")
@@ -132,6 +134,7 @@ class FloatingCandidateBar:
         self._canvas.bind("<ButtonPress-1>", self._on_press)
         self._canvas.bind("<B1-Motion>", self._on_drag)
         self._canvas.bind("<ButtonRelease-1>", self._on_release)
+        self._canvas.bind("<MouseWheel>", self._on_mousewheel)
 
         # Slim compact toast window
         self._toast = tk.Toplevel(root)
@@ -166,10 +169,11 @@ class FloatingCandidateBar:
 
     def set_hint_text(self, text: str) -> None:
         # Keep the right-aligned whisper ultra concise and refined
-        if "Alt+1" in text:
-            self._default_hint = "Tab選字 · Alt+1-5"
-        else:
-            self._default_hint = "Tab選字 · Alt+1-5"
+        self._default_hint = "Tab選字 · =翻頁 · Alt+1-5"
+
+    def _on_mousewheel(self, event: tk.Event) -> None:
+        if self._on_page_change is not None and event.delta:
+            self._on_page_change(+1 if event.delta < 0 else -1)
 
     def _hit_chip(self, x: float, y: float) -> int:
         for idx, x1, y1, x2, y2 in self._chip_boxes:
@@ -181,7 +185,9 @@ class FloatingCandidateBar:
         hit = self._hit_chip(event.x, event.y)
         if hit != self._hover_idx:
             self._hover_idx = hit
-            self._canvas.config(cursor="hand2" if hit >= 0 else ("fleur" if event.y <= self._header_bottom_y else ""))
+            self._canvas.config(
+                cursor="hand2" if hit != -1 else ("fleur" if event.y <= self._header_bottom_y else "")
+            )
             if self._last_state is not None:
                 self._redraw(*self._last_state)
 
@@ -193,6 +199,16 @@ class FloatingCandidateBar:
 
     def _on_press(self, event: tk.Event) -> None:
         hit = self._hit_chip(event.x, event.y)
+        if hit == -2:
+            self._drag_origin = None
+            if self._on_page_change is not None:
+                self._on_page_change(-1)
+            return
+        if hit == -3:
+            self._drag_origin = None
+            if self._on_page_change is not None:
+                self._on_page_change(+1)
+            return
         if hit >= 0:
             self._drag_origin = None
             self._on_select(hit)
@@ -241,7 +257,13 @@ class FloatingCandidateBar:
         badge_h = self._s(19)
         badge_pad_x = self._s(8)
 
-        shown = candidates[:5]
+        page_size = 5
+        total = len(candidates)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        safe_sel = max(0, min(selected_idx, max(0, total - 1)))
+        page = safe_sel // page_size
+        page_start = page * page_size
+        shown = candidates[page_start : page_start + page_size]
         if not shown and raw_ascii_fallback:
             shown = [SentenceCandidate(text=raw_ascii_fallback, score=0.0, source="offline")]
 
@@ -270,7 +292,11 @@ class FloatingCandidateBar:
             ai_w = self._font_badge.measure(ai_text) + badge_pad_x * 2
             hdr_left_w += self._s(7) + ai_w
 
-        right_text = "選字中 · 按 1~5 送出" if selection_mode else self._default_hint
+        right_text = (
+            ("選字中 · 1~5送出 · =翻頁" if total_pages > 1 else "選字中 · 按 1~5 送出")
+            if selection_mode
+            else self._default_hint
+        )
         right_w = (
             self._font_badge.measure(right_text) + badge_pad_x * 2
             if selection_mode
@@ -281,16 +307,23 @@ class FloatingCandidateBar:
         # Measure candidate chips
         chip_widths: List[int] = []
         chips_total_w = 0
-        for idx, cand in enumerate(shown):
-            idx_str = str(idx + 1)
+        for local_idx, cand in enumerate(shown):
+            global_idx = page_start + local_idx
+            idx_str = str(local_idx + 1)
             label_str = f"✦ {cand.text}" if cand.source == "ai" else cand.text
-            f_txt = self._font_chip_sel if idx == selected_idx else self._font_chip
+            f_txt = self._font_chip_sel if global_idx == safe_sel else self._font_chip
             cw = chip_pad_x * 2 + self._font_idx.measure(idx_str) + self._s(6) + f_txt.measure(label_str)
             cw = max(cw, self._s(48))
             chip_widths.append(cw)
-            chips_total_w += cw + (chip_gap if idx > 0 else 0)
+            chips_total_w += cw + (chip_gap if local_idx > 0 else 0)
 
-        content_w = max(hdr_needed_w, chips_total_w, self._s(280))
+        # Inline compact pager measurements when multiple pages exist
+        pager_btn_w = self._s(22)
+        pager_txt = f"{page + 1}/{total_pages}"
+        pager_txt_w = self._font_badge.measure(pager_txt) + self._s(10)
+        pager_total_w = (self._s(8) + pager_btn_w + pager_txt_w + pager_btn_w) if total_pages > 1 else 0
+
+        content_w = max(hdr_needed_w, chips_total_w + pager_total_w, self._s(280))
         total_w = pad_x * 2 + content_w
         div_y = pad_y + hdr_h + div_gap // 2
         chip_y1 = pad_y + hdr_h + div_gap
@@ -355,9 +388,10 @@ class FloatingCandidateBar:
         # ---- Draw Rounded Candidate Chips ---- #
         cx = pad_x
         chip_cy = (chip_y1 + chip_y2) / 2.0
-        for idx, (cand, cw) in enumerate(zip(shown, chip_widths)):
-            is_sel = idx == selected_idx
-            is_hov = (idx == self._hover_idx) and not is_sel
+        for local_idx, (cand, cw) in enumerate(zip(shown, chip_widths)):
+            global_idx = page_start + local_idx
+            is_sel = global_idx == safe_sel
+            is_hov = (global_idx == self._hover_idx) and not is_sel
             if is_sel:
                 fill = BG_CHIP_AI if cand.source == "ai" else BG_CHIP_SEL
                 outline = BG_CHIP_AI_BORDER if cand.source == "ai" else BG_CHIP_SEL_BORDER
@@ -378,9 +412,9 @@ class FloatingCandidateBar:
                 f_txt = self._font_chip
 
             draw_rounded_rect(c, cx, chip_y1, cx + cw, chip_y2, r=self._s(8), fill=fill, outline=outline)
-            self._chip_boxes.append((idx, cx, chip_y1, cx + cw, chip_y2))
+            self._chip_boxes.append((global_idx, cx, chip_y1, cx + cw, chip_y2))
 
-            idx_str = str(idx + 1)
+            idx_str = str(local_idx + 1)
             idx_w = self._font_idx.measure(idx_str)
             c.create_text(cx + chip_pad_x, chip_cy, text=idx_str, font=self._font_idx, fill=idx_fg, anchor="w")
             label_str = f"✦ {cand.text}" if cand.source == "ai" else cand.text
@@ -393,6 +427,43 @@ class FloatingCandidateBar:
                 anchor="w",
             )
             cx += cw + chip_gap
+
+        # ---- Draw Compact Inline Pager (‹ 1/N ›) when multiple pages exist ---- #
+        if total_pages > 1:
+            px = cx + self._s(1)
+            py1 = chip_y1 + self._s(4)
+            py2 = chip_y2 - self._s(4)
+            # Previous page button (sentinel -2)
+            prev_hov = self._hover_idx == -2
+            draw_rounded_rect(
+                c, px, py1, px + pager_btn_w, py2, r=self._s(6),
+                fill=BG_CHIP_HOVER if prev_hov else BG_CHIP_IDLE,
+                outline=BG_CHIP_HOVER_BORDER if prev_hov else BG_CHIP_BORDER,
+            )
+            c.create_text(
+                px + pager_btn_w / 2.0, chip_cy, text="‹", font=self._font_chip_sel,
+                fill="#FFFFFF" if prev_hov else FG_TEXT,
+            )
+            self._chip_boxes.append((-2, px, py1, px + pager_btn_w, py2))
+            px += pager_btn_w
+
+            c.create_text(
+                px + pager_txt_w / 2.0, chip_cy, text=pager_txt, font=self._font_badge, fill=FG_MUTED
+            )
+            px += pager_txt_w
+
+            # Next page button (sentinel -3)
+            next_hov = self._hover_idx == -3
+            draw_rounded_rect(
+                c, px, py1, px + pager_btn_w, py2, r=self._s(6),
+                fill=BG_CHIP_HOVER if next_hov else BG_CHIP_IDLE,
+                outline=BG_CHIP_HOVER_BORDER if next_hov else BG_CHIP_BORDER,
+            )
+            c.create_text(
+                px + pager_btn_w / 2.0, chip_cy, text="›", font=self._font_chip_sel,
+                fill="#FFFFFF" if next_hov else FG_TEXT,
+            )
+            self._chip_boxes.append((-3, px, py1, px + pager_btn_w, py2))
 
         return int(total_w), int(total_h)
 

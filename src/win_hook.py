@@ -71,9 +71,13 @@ VK_RMENU = 0xA5
 VK_V = 0x56
 VK_Z = 0x5A
 VK_A = 0x41
+VK_PRIOR = 0x21     # PageUp
+VK_NEXT = 0x22      # PageDown
 VK_OEM_PLUS = 0xBB  # '='
 VK_OEM_4 = 0xDB     # '['
+VK_OEM_5 = 0xDC     # '\'
 VK_OEM_6 = 0xDD     # ']'
+VK_OEM_7 = 0xDE     # "'"
 
 # DWM constants for Windows 11 rounded corners & subtle border
 DWMWA_WINDOW_CORNER_PREFERENCE = 33

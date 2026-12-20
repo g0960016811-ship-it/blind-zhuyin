@@ -32,7 +32,7 @@ LICENSE_URLS = [
 ]
 
 # Limit phrases stored per exact reading to keep memory and decode speed sharp
-MAX_PER_READING_SINGLE = 16
+MAX_PER_READING_SINGLE = 80
 MAX_PER_READING_MULTI = 12
 
 

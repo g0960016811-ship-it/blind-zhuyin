@@ -470,14 +470,18 @@ class FuzzyDecoder:
 
                 # Emit phrase edges into dp[j+1]
                 target_dp = dp[j + 1]
-                per_node_cap = 5 if phrase_len == 1 else 4
-                flat_limit = per_node_cap * 2
+                eff_beam = max(beam_width, top_n, 80) if n == 1 else max(beam_width, min(top_n, 25))
                 has_ov = self.learner is not None and self.learner.has_reading_overrides()
                 syl_tbl = self.lexicon.syllables
                 is_single_or_end = (n == 1) or (j == n - 1)
                 for _k, val, cost_sum, sids_tup, diffs_tup in next_states:
                     if not val:
                         continue
+                    if n == 1:
+                        per_node_cap = min(max(top_n, 80), 80) if cost_sum < 1e-6 else 6
+                    else:
+                        per_node_cap = 6 if phrase_len == 1 else 5
+                    flat_limit = per_node_cap * 2
                     canon_keys = " ".join(syl_tbl[s].keys for s in sids_tup) if has_ov else ""
                     end_idx = min(len(val), flat_limit)  # type: ignore[arg-type]
                     for vi in range(0, end_idx, 2):
@@ -517,7 +521,7 @@ class FuzzyDecoder:
                         continue
                     seen_text.add(item.text)
                     dedup.append(item)
-                    if len(dedup) >= beam_width:
+                    if len(dedup) >= eff_beam:
                         break
                 dp[i + 1] = dedup
 

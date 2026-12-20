@@ -106,6 +106,14 @@ class TestDecoder(unittest.TestCase):
         avg_ms = sum(times) / len(times)
         self.assertLess(avg_ms, 25.0, f"6-char decode too slow: {avg_ms:.2f} ms")
 
+    def test_expanded_single_syllable_homophones(self):
+        # 'u4' (ㄧˋ) has dozens of homophones; verify beyond old 5-item & 16-item caps
+        comp, act = _split("u4")
+        res = self.decoder.decode(comp, active_buffer=act, top_n=80)
+        texts = [c.text for c in res.candidates]
+        self.assertGreater(len(texts), 20, f"Expected >20 homophones for 'u4', got {len(texts)}")
+        self.assertEqual(len(texts), len(set(texts)), "Candidates must be deduplicated")
+
 
 if __name__ == "__main__":
     unittest.main()
