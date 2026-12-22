@@ -126,7 +126,7 @@ class UpdateDialog:
         btns = tk.Frame(outer, bg=BG_DARK)
         btns.pack(fill="x")
 
-        primary_label = "立即一鍵自動更新" if self._is_frozen else "前往下載最新版本"
+        primary_label = "立即一鍵自動更新" if self._is_frozen and self.info.download_url else "前往下載最新版本"
         self._btn_primary = tk.Button(
             btns,
             text=primary_label,
@@ -206,7 +206,7 @@ class UpdateDialog:
         self._win = None
 
     def _on_primary_click(self) -> None:
-        if not self._is_frozen:
+        if not self._is_frozen or not self.info.download_url:
             webbrowser.open(self.info.html_url)
             self.close()
             return

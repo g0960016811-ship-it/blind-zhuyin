@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ class UpdateInfo:
     download_url: str
     asset_name: str
     asset_size: int = 0
+    asset_digest: str = ""
 
 
 def parse_version(version_str: str) -> Tuple[int, ...]:
@@ -62,10 +64,13 @@ def select_release_asset(assets: List[Dict]) -> Tuple[str, str, int]:
         url = str(asset.get("browser_download_url") or "")
         size = int(asset.get("size") or 0)
         low = name.lower()
-        if not url or "blindzhuyin" not in low:
+        # The safe-update filename is recognized only by v1.3.1 and later.
+        # Older clients must use the release webpage and a manual recovery install.
+        guarded_update = low.startswith("windows-update-v") and low.endswith(".zip")
+        if not url or ("blindzhuyin" not in low and not guarded_update):
             continue
         if low.endswith(".zip"):
-            if best_zip is None or "installer" in low:
+            if best_zip is None or guarded_update or "installer" in low:
                 best_zip = (url, name, size)
         elif low.endswith(".exe"):
             if best_exe is None:
@@ -109,7 +114,10 @@ def check_for_updates_sync(
     if not is_newer_version(remote_ver, current_version):
         return None, None
 
-    dl_url, asset_name, asset_size = select_release_asset(data.get("assets") or [])
+    assets = data.get("assets") or []
+    dl_url, asset_name, asset_size = select_release_asset(assets)
+    digest = next((str(asset.get("digest") or "") for asset in assets
+                   if isinstance(asset, dict) and asset.get("browser_download_url") == dl_url), "")
     info = UpdateInfo(
         version=remote_ver,
         title=str(data.get("name") or f"BlindZhuyin v{remote_ver}"),
@@ -118,6 +126,7 @@ def check_for_updates_sync(
         download_url=dl_url,
         asset_name=asset_name,
         asset_size=asset_size,
+        asset_digest=digest,
     )
     return info, None
 
@@ -150,13 +159,11 @@ def download_and_stage_update(
     if not info.download_url:
         return False, "此版本未附上可直接下載的執行檔，請前往網頁手動下載。", None
 
-    stage_dir = Path(tempfile.gettempdir()) / "BlindZhuyin_update"
+    stage_dir = None
+    staged_ok = False
     try:
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir, ignore_errors=True)
-        stage_dir.mkdir(parents=True, exist_ok=True)
-
-        asset_name = info.asset_name or "BlindZhuyin_update.zip"
+        stage_dir = Path(tempfile.mkdtemp(prefix="BlindZhuyin_update_"))
+        asset_name = Path(info.asset_name).name or "BlindZhuyin_update.zip"
         dl_path = stage_dir / asset_name
         headers = {"User-Agent": f"BlindZhuyin/{__version__}"}
 
@@ -173,6 +180,14 @@ def download_and_stage_update(
                     if on_progress is not None:
                         on_progress(received, total)
 
+        if total and received != total:
+            return False, "更新下載不完整，舊版仍可正常使用。", None
+        if info.asset_digest.startswith("sha256:"):
+            with dl_path.open("rb") as fh:
+                actual = hashlib.file_digest(fh, "sha256").hexdigest()
+            if actual.lower() != info.asset_digest.split(":", 1)[1].lower():
+                return False, "更新檔案雜湊驗證失敗，舊版仍可正常使用。", None
+
         staged_exe = stage_dir / "BlindZhuyin_new.exe"
         if dl_path.suffix.lower() == ".zip":
             if not extract_exe_from_zip(dl_path, staged_exe):
@@ -183,9 +198,31 @@ def download_and_stage_update(
         if not staged_exe.exists() or staged_exe.stat().st_size < MIN_VALID_EXE_BYTES:
             return False, "下載的更新檔案異常或損毀（檔案過小）", None
 
+        with staged_exe.open("rb") as fh:
+            if fh.read(2) != b"MZ":
+                return False, "更新檔案不是有效 Windows 執行檔。", None
+        if sys.platform == "win32":
+            process = subprocess.run(
+                [str(staged_exe), "--self-check"],
+                env=_restart_environment(), creationflags=0x08000000,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=45,
+            )
+            if process.returncode != 0:
+                return False, "新版程式啟動驗證失敗，舊版仍可正常使用。", None
+        staged_ok = True
         return True, "", staged_exe
     except Exception as exc:
-        return False, f"下載更新失敗：{exc}", None
+        return False, f"下載或驗證更新失敗：{exc}", None
+    finally:
+        if stage_dir is not None and not staged_ok:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def _restart_environment() -> Dict[str, str]:
+    env = dict(os.environ)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
 
 
 def _ps_single_quote(value: str) -> str:
@@ -197,51 +234,137 @@ def build_apply_update_ps1(
     target_exe: Path,
     current_pid: int,
 ) -> str:
-    """Build a silent PowerShell self-replace script (handles Unicode paths, no console children)."""
-    stage_dir = staged_exe.parent
-    src_q = _ps_single_quote(str(staged_exe))
-    dst_q = _ps_single_quote(str(target_exe))
-    dir_q = _ps_single_quote(str(stage_dir))
-    return (
-        "$ErrorActionPreference = 'SilentlyContinue'\n"
-        f"$TargetPid = {int(current_pid)}\n"
-        f"$Src = {src_q}\n"
-        f"$Dst = {dst_q}\n"
-        f"$WorkDir = {dir_q}\n"
-        "\n"
-        "Wait-Process -Id $TargetPid -Timeout 6 -ErrorAction SilentlyContinue\n"
-        "if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {\n"
-        "    Stop-Process -Id $TargetPid -Force -ErrorAction SilentlyContinue\n"
-        "    Start-Sleep -Milliseconds 300\n"
-        "}\n"
-        "$DstNorm = $Dst.ToLowerInvariant()\n"
-        "Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue | ForEach-Object {\n"
-        "    try {\n"
-        "        if ($_.Path -and ($_.Path.ToLowerInvariant() -eq $DstNorm)) {\n"
-        "            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue\n"
-        "        }\n"
-        "    } catch {}\n"
-        "}\n"
-        "\n"
-        "$copied = $false\n"
-        "for ($i = 0; $i -lt 15; $i++) {\n"
-        "    try {\n"
-        "        Copy-Item -LiteralPath $Src -Destination $Dst -Force -ErrorAction Stop\n"
-        "        $copied = $true\n"
-        "        break\n"
-        "    } catch {\n"
-        "        Start-Sleep -Milliseconds 500\n"
-        "    }\n"
-        "}\n"
-        "\n"
-        "if ($copied) {\n"
-        "    Unblock-File -LiteralPath $Dst -ErrorAction SilentlyContinue\n"
-        "    $dstDir = Split-Path -Parent $Dst\n"
-        "    Start-Process -FilePath $Dst -WorkingDirectory $dstDir\n"
-        "    Start-Sleep -Seconds 1\n"
-        "    Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue\n"
-        "}\n"
-    )
+    """Build a transactional, silent self-update with rollback and a failure log."""
+    script = r'''$ErrorActionPreference = 'Stop'
+$TargetPid = __PID__
+$Src = __SRC__
+$Dst = __DST__
+$WorkDir = __WORK__
+$DstDir = Split-Path -Parent $Dst
+$Token = [Guid]::NewGuid().ToString('N')
+$Pending = "$Dst.update-$Token.tmp"
+$Backup = "$Dst.update-$Token.bak"
+$Failed = "$Dst.failed-$Token.bak"
+$LogPath = Join-Path $DstDir 'update.log'
+$NewProcess = $null
+$PreviousProcess = $null
+$Replaced = $false
+$Success = $false
+
+function Write-UpdateLog([string]$Message) {
+    try { Add-Content -LiteralPath $LogPath -Value "$(Get-Date -Format s) $Message" -Encoding UTF8 } catch {}
+}
+
+function Get-UpdateHash([string]$Path) {
+    $Hash = [Security.Cryptography.SHA256]::Create()
+    $Stream = [IO.File]::OpenRead($Path)
+    try { [BitConverter]::ToString($Hash.ComputeHash($Stream)).Replace('-', '') }
+    finally { $Stream.Dispose(); $Hash.Dispose() }
+}
+
+function Get-InstalledProcesses {
+    $Name = [IO.Path]::GetFileNameWithoutExtension($Dst)
+    @(Get-Process -Name $Name -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Path -and ([IO.Path]::GetFullPath($_.Path) -ieq [IO.Path]::GetFullPath($Dst)) } catch { $false }
+    })
+}
+
+function Start-Installed {
+    # The old one-file bootloader and its extracted directory no longer exist.
+    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+    Start-Process -FilePath $Dst -WorkingDirectory $DstDir -WindowStyle Hidden -PassThru -ErrorAction Stop
+}
+
+function Show-UpdateFailure([string]$Message) {
+    try {
+        $Shell = New-Object -ComObject WScript.Shell
+        [void]$Shell.Popup($Message, 20, 'BlindZhuyin 更新提示', 48)
+    } catch {}
+}
+
+try {
+    Write-UpdateLog 'Preparing update.'
+    if (-not (Test-Path -LiteralPath $Src -PathType Leaf)) { throw 'Staged executable is missing.' }
+    if (-not (Test-Path -LiteralPath $Dst -PathType Leaf)) { throw 'Installed executable is missing.' }
+    # Copy beside the existing EXE first. ReplaceFile can then switch both paths atomically.
+    Copy-Item -LiteralPath $Src -Destination $Pending -ErrorAction Stop
+    $ExpectedHash = (Get-UpdateHash $Src)
+    if ((Get-UpdateHash $Pending) -ne $ExpectedHash) { throw 'Staged copy hash mismatch.' }
+    Wait-Process -Id $TargetPid -Timeout 15 -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 60; $i++) {
+        try {
+            if (@(Get-InstalledProcesses).Count -gt 0) { throw 'Previous process still closing.' }
+            [IO.File]::Replace($Pending, $Dst, $Backup)
+            $Replaced = $true
+            break
+        } catch {
+            if ($i -eq 59) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (-not $Replaced -or -not (Test-Path -LiteralPath $Backup -PathType Leaf)) { throw 'Atomic replacement did not complete.' }
+    if ((Get-UpdateHash $Dst) -ne $ExpectedHash) { throw 'Installed hash mismatch.' }
+    $NewProcess = Start-Installed
+    Start-Sleep -Seconds 8
+    $NewProcess.Refresh()
+    if ($NewProcess.HasExited -or -not (Test-Path -LiteralPath $Dst -PathType Leaf)) { throw 'New application did not stay running.' }
+    $Success = $true
+    Write-UpdateLog 'Update successful; previous executable retained as backup.'
+    try { Move-Item -LiteralPath $Backup -Destination "$Dst.previous.bak" -Force } catch {}
+} catch {
+    Write-UpdateLog ("Update failed: " + $_.Exception.Message)
+    if ($NewProcess -and -not $NewProcess.HasExited) {
+        Stop-Process -Id $NewProcess.Id -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $NewProcess.Id -Timeout 5 -ErrorAction SilentlyContinue
+    }
+    try {
+        if (Test-Path -LiteralPath $Backup -PathType Leaf) {
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                try {
+                    if (Test-Path -LiteralPath $Dst -PathType Leaf) {
+                        [IO.File]::Replace($Backup, $Dst, $Failed)
+                    } else {
+                        [IO.File]::Move($Backup, $Dst)
+                    }
+                    break
+                } catch {
+                    if ($attempt -eq 19) { throw }
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+            Write-UpdateLog 'Previous executable restored.'
+        }
+        if (@(Get-InstalledProcesses).Count -eq 0 -and (Test-Path -LiteralPath $Dst -PathType Leaf)) {
+            $PreviousProcess = Start-Installed
+        }
+    } catch { Write-UpdateLog ("Recovery failed: " + $_.Exception.Message) }
+    Show-UpdateFailure '更新未成功。程式已嘗試恢復舊版；如仍無法啟動，請至 GitHub 下載完整安裝包，直接覆蓋安裝。個人學習資料未被刪除。'
+} finally {
+    if (Test-Path -LiteralPath $Pending -PathType Leaf) { Remove-Item -LiteralPath $Pending -Force -ErrorAction SilentlyContinue }
+    # Only remove individual staging files after success. Never recursively delete a directory.
+    if ($Success) {
+        $StageFull = [IO.Path]::GetFullPath($WorkDir).TrimEnd('\')
+        $TempFull = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+        $Prefix = $StageFull + '\'
+        if ($StageFull.StartsWith($TempFull + '\', [StringComparison]::OrdinalIgnoreCase) -and
+            (Split-Path -Leaf $StageFull).StartsWith('BlindZhuyin_update_') -and
+            -not ([IO.Path]::GetFullPath($Dst).StartsWith($Prefix, [StringComparison]::OrdinalIgnoreCase))) {
+            Get-ChildItem -LiteralPath $StageFull -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+            if (@(Get-ChildItem -LiteralPath $StageFull -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                Remove-Item -LiteralPath $StageFull -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+if (-not $Success) { exit 1 }
+exit 0
+'''
+    return (script.replace("__PID__", str(int(current_pid)))
+                  .replace("__SRC__", _ps_single_quote(str(staged_exe)))
+                  .replace("__DST__", _ps_single_quote(str(target_exe)))
+                  .replace("__WORK__", _ps_single_quote(str(staged_exe.parent))))
 
 
 def launch_self_replace_and_restart(
@@ -284,6 +407,7 @@ def launch_self_replace_and_restart(
                 str(ps1_path),
             ],
             creationflags=CREATE_NO_WINDOW,
+            env=_restart_environment(),
             startupinfo=startupinfo,
             close_fds=True,
             stdin=subprocess.DEVNULL,

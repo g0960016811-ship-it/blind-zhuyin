@@ -1,5 +1,6 @@
 """Unit tests for version comparison, GitHub release checker, zip extraction, and config fields."""
 
+import hashlib
 import tempfile
 import unittest
 import zipfile
@@ -8,7 +9,9 @@ from unittest.mock import MagicMock, patch
 
 from src.config import AppConfig
 from src.updater import (
+    UpdateInfo,
     build_apply_update_ps1,
+    download_and_stage_update,
     check_for_updates_sync,
     extract_exe_from_zip,
     is_newer_version,
@@ -147,6 +150,59 @@ class TestUpdater(unittest.TestCase):
             self.assertEqual(flags, 0x08000000)  # CREATE_NO_WINDOW only
             self.assertEqual(flags & 0x00000008, 0)  # NO DETACHED_PROCESS
             self.assertEqual(kwargs["startupinfo"].wShowWindow, 0)  # SW_HIDE
+
+
+    def test_guarded_update_asset_is_supported(self):
+        result = select_release_asset([{"name": "Windows-Update-v1.3.2.zip", "browser_download_url": "https://example.com/safe", "size": 123}])
+        self.assertEqual(result, ("https://example.com/safe", "Windows-Update-v1.3.2.zip", 123))
+
+    def test_manual_recovery_asset_is_not_automatically_downloaded(self):
+        result = select_release_asset([{"name": "Windows-Recovery-v1.3.1.zip", "browser_download_url": "https://example.com/recovery"}])
+        self.assertEqual(result, ("", "", 0))
+
+    def test_script_retains_backup_and_resets_restart_environment(self):
+        text = build_apply_update_ps1(Path("staged.exe"), Path("installed.exe"), 123)
+        self.assertIn('[IO.File]::Replace($Pending, $Dst, $Backup)', text)
+        self.assertIn('[IO.File]::Replace($Backup, $Dst, $Failed)', text)
+        self.assertIn('PYINSTALLER_RESET_ENVIRONMENT', text)
+        self.assertIn('New application did not stay running', text)
+        self.assertNotIn('Remove-Item -LiteralPath $WorkDir -Recurse', text)
+
+    def test_staged_invalid_hash_and_incomplete_download_are_rejected(self):
+        payload = b"MZ" + b"0" * 1_100_000
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {"content-length": str(len(payload))}
+        response.iter_content.return_value = [payload]
+        with patch("src.updater.requests.get", return_value=response), patch("src.updater.subprocess.run") as launch:
+            info = UpdateInfo("1.3.1", "release", "", "", "https://example.com/app.exe", "BlindZhuyin.exe",
+                              len(payload), "sha256:" + "0" * 64)
+            ok, _, stage = download_and_stage_update(info)
+            self.assertFalse(ok)
+            self.assertIsNone(stage)
+            launch.assert_not_called()
+            response.headers = {"content-length": str(len(payload) + 20)}
+            ok, _, stage = download_and_stage_update(info)
+            self.assertFalse(ok)
+            self.assertIsNone(stage)
+            launch.assert_not_called()
+
+    @patch("src.updater.sys.platform", "win32")
+    def test_failed_launch_preflight_never_stages_a_new_executable(self):
+        payload = b"MZ" + b"0" * 1_100_000
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {"content-length": str(len(payload))}
+        response.iter_content.return_value = [payload]
+        info = UpdateInfo("1.3.1", "release", "", "", "https://example.com/app.exe", "BlindZhuyin.exe",
+                          len(payload), "sha256:" + hashlib.sha256(payload).hexdigest())
+        with patch("src.updater.requests.get", return_value=response), patch("src.updater.subprocess.run") as launch:
+            launch.return_value.returncode = 9
+            ok, _, stage = download_and_stage_update(info)
+            self.assertFalse(ok)
+            self.assertIsNone(stage)
+            self.assertEqual(launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+            self.assertIn("--self-check", launch.call_args.args[0])
 
 
 if __name__ == "__main__":

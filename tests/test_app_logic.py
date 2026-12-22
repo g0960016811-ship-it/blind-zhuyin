@@ -3,7 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.app import BlindZhuyinApp
 from src.config import AppConfig
@@ -240,6 +240,24 @@ class TestAppLogic(unittest.TestCase):
             finally:
                 app.learner.close()
                 app.local_ai.close()
+
+
+    def test_tray_settings_request_is_dispatched_on_ui_poll(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = self._make_app(td)
+            try:
+                app.root = Mock()
+                app.settings = Mock()
+                app._open_settings_threadsafe(5)
+                app._open_settings_threadsafe(2)
+                app.settings.show.assert_not_called()
+                app.root.after.assert_not_called()
+                app._poll_events()
+                app.settings.show.assert_called_once_with(2)
+                app.root.after.assert_called_once()
+            finally:
+                app.local_ai.close()
+                app.learner.close()
 
 
 if __name__ == "__main__":

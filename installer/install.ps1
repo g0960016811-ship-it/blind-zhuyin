@@ -19,30 +19,98 @@ if (-not (Test-Path $ExeSrc)) {
     exit 1
 }
 
-Write-Host '[1/4] 關閉舊版程式（如果有在執行中）...' -ForegroundColor Cyan
-Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 600
+$env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+$Token = [Guid]::NewGuid().ToString('N')
+$Pending = "$ExeDst.install-$Token.tmp"
+$Backup = "$ExeDst.install-$Token.bak"
+$Failed = "$ExeDst.failed-$Token.bak"
+$Replaced = $false
+$Started = $null
 
-Write-Host '[2/4] 安裝程式檔案至本機資料夾...' -ForegroundColor Cyan
-if (-not (Test-Path $InstallDir)) {
-    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+function Get-InstallHash([string]$Path) {
+    $Hash = [Security.Cryptography.SHA256]::Create()
+    $Stream = [IO.File]::OpenRead($Path)
+    try { [BitConverter]::ToString($Hash.ComputeHash($Stream)).Replace('-', '') }
+    finally { $Stream.Dispose(); $Hash.Dispose() }
 }
-$files = @(
-    'BlindZhuyin.exe',
-    'README.md',
-    'LICENSE',
-    'LICENSE-McBopomofo.txt',
-    '點我移除盲打注音.bat',
-    'uninstall.ps1'
-)
-foreach ($f in $files) {
-    $src = Join-Path $SrcDir $f
-    if (Test-Path $src) {
-        Copy-Item -Path $src -Destination (Join-Path $InstallDir $f) -Force
+
+function Restore-Previous {
+    if (Test-Path -LiteralPath $Backup -PathType Leaf) {
+        for ($Attempt = 0; $Attempt -lt 20; $Attempt++) {
+            try {
+                if (Test-Path -LiteralPath $ExeDst -PathType Leaf) {
+                    [IO.File]::Replace($Backup, $ExeDst, $Failed)
+                } else {
+                    [IO.File]::Move($Backup, $ExeDst)
+                }
+                break
+            } catch {
+                if ($Attempt -eq 19) { throw }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        Start-Process -FilePath $ExeDst -WorkingDirectory $InstallDir -WindowStyle Hidden
+        Write-Host '已還原並啟動舊版程式。' -ForegroundColor Yellow
     }
 }
-Get-ChildItem -Path $InstallDir -File | Unblock-File -ErrorAction SilentlyContinue
 
+try {
+    Write-Host '[1/4] 驗證新版執行檔，保留目前的程式與學習資料...' -ForegroundColor Cyan
+    $Check = Start-Process -FilePath $ExeSrc -ArgumentList '--self-check' -WorkingDirectory $SrcDir -WindowStyle Hidden -PassThru
+    if (-not $Check.WaitForExit(45000)) {
+        Stop-Process -Id $Check.Id -Force -ErrorAction SilentlyContinue
+        throw '新版執行檔驗證逾時。'
+    }
+    if ($Check.ExitCode -ne 0) { throw '新版執行檔驗證失敗。' }
+    if (-not (Test-Path -LiteralPath $InstallDir)) {
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $ExeSrc -Destination $Pending -ErrorAction Stop
+    $ExpectedHash = Get-InstallHash $ExeSrc
+    if ((Get-InstallHash $Pending) -ne $ExpectedHash) { throw '安裝檔案驗證失敗。' }
+
+    Write-Host '[2/4] 關閉舊版程式並安全安裝至本機資料夾...' -ForegroundColor Cyan
+    Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Path -and (($_.Path -ieq $ExeDst) -or ($_.Path -ieq $ExeSrc)) } catch { $false }
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($Attempt = 0; $Attempt -lt 30; $Attempt++) {
+        try {
+            if (Test-Path -LiteralPath $ExeDst -PathType Leaf) {
+                [IO.File]::Replace($Pending, $ExeDst, $Backup)
+            } else {
+                [IO.File]::Move($Pending, $ExeDst)
+            }
+            $Replaced = $true
+            break
+        } catch {
+            if ($Attempt -eq 29) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (-not $Replaced -or (Get-InstallHash $ExeDst) -ne $ExpectedHash) { throw '安裝後檔案驗證失敗。' }
+    $files = @('README.md', 'LICENSE', 'LICENSE-McBopomofo.txt', '點我移除盲打注音.bat', 'uninstall.ps1')
+    foreach ($f in $files) {
+        $src = Join-Path $SrcDir $f
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $f) -Force
+        }
+    }
+} catch {
+    Write-Host "[安裝失敗] $($_.Exception.Message)" -ForegroundColor Red
+    try {
+        Restore-Previous
+        if (-not $Replaced -and (Test-Path -LiteralPath $ExeDst -PathType Leaf) -and
+            -not @(Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $ExeDst }).Count) {
+            Start-Process -FilePath $ExeDst -WorkingDirectory $InstallDir -WindowStyle Hidden
+        }
+    } catch { Write-Host "[回復失敗] $($_.Exception.Message)" -ForegroundColor Red }
+    if (Test-Path -LiteralPath $Pending -PathType Leaf) { Remove-Item -LiteralPath $Pending -Force -ErrorAction SilentlyContinue }
+    Write-Host '請保留原本的學習資料，並確認 Windows 安全性保護歷程是否有攔截紀錄。' -ForegroundColor Yellow
+    Read-Host '請按 Enter 鍵結束'
+    exit 1
+}
+
+try {
 Write-Host '[3/4] 建立桌面捷徑、開始功能表與開機自動啟動...' -ForegroundColor Cyan
 $ws = New-Object -ComObject WScript.Shell
 $desktopDir = [Environment]::GetFolderPath('Desktop')
@@ -67,21 +135,27 @@ foreach ($sc in $shortcuts) {
 }
 
 Write-Host '[4/4] 啟動 BlindZhuyin 並確認狀態...' -ForegroundColor Cyan
-Start-Process -FilePath $ExeDst -WorkingDirectory $InstallDir
-Start-Sleep -Seconds 2
-$running = Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue
-
-Write-Host ''
-if ($running) {
+    $Started = Start-Process -FilePath $ExeDst -WorkingDirectory $InstallDir -WindowStyle Hidden -PassThru
+    Start-Sleep -Seconds 8
+    $Started.Refresh()
+    if ($Started.HasExited -or -not (Test-Path -LiteralPath $ExeDst -PathType Leaf)) { throw '新版程式未能持續執行。' }
+    if (Test-Path -LiteralPath $Backup -PathType Leaf) {
+        try { Move-Item -LiteralPath $Backup -Destination "$ExeDst.previous.bak" -Force } catch {}
+    }
+    Write-Host ''
     Write-Host '================================================' -ForegroundColor Green
     Write-Host '  安裝完成！BlindZhuyin 已成功在背景啟動。' -ForegroundColor Green
     Write-Host '================================================' -ForegroundColor Green
-} else {
-    Write-Host '================================================' -ForegroundColor Yellow
-    Write-Host '  檔案已安裝，但尚未偵測到程式常駐執行。' -ForegroundColor Yellow
-    Write-Host '  若剛剛跳出 SmartScreen 或防毒攔截，請選擇放行後，' -ForegroundColor Yellow
-    Write-Host '  再雙擊桌面「盲打注音 BlindZhuyin」捷徑啟動。' -ForegroundColor Yellow
-    Write-Host '================================================' -ForegroundColor Yellow
+} catch {
+    Write-Host "[啟動失敗] $($_.Exception.Message)" -ForegroundColor Red
+    if ($Started -and -not $Started.HasExited) {
+        Stop-Process -Id $Started.Id -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $Started.Id -Timeout 5 -ErrorAction SilentlyContinue
+    }
+    try { Restore-Previous } catch { Write-Host "[回復失敗] $($_.Exception.Message)" -ForegroundColor Red }
+    Write-Host '請檢查 Windows 安全性保護歷程是否有攔截紀錄，並回報此錯誤。' -ForegroundColor Yellow
+    Read-Host '請按 Enter 鍵結束'
+    exit 1
 }
 Write-Host ''
 Write-Host '【最重要】不用按 Win + 空白鍵 找新輸入法！' -ForegroundColor Yellow

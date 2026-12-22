@@ -72,7 +72,14 @@ def run_self_check() -> int:
             top = [c.text for c in res.candidates[:3]]
             print(f"  {raw!r:20s} -> {top!s:30s} ({dt_ms:5.2f} ms)  [{label}]")
 
-        learner.close()
+        if sys.platform == "win32":
+            try:
+                _check_settings_ui(lex, learner, decoder)
+                print("Hidden settings UI check passed (all tabs).")
+            finally:
+                learner.close()
+        else:
+            learner.close()
 
     # Check Win32 structs
     import ctypes
@@ -85,6 +92,34 @@ def run_self_check() -> int:
 
     print("\nSelf-check passed!")
     return 0
+
+
+def _check_settings_ui(lex, learner, decoder) -> None:
+    """Exercise the full settings window in the packaged app without taking focus."""
+    import tkinter as tk
+    from src.ai_corrector import AICorrector
+    from src.local_ai import LocalTypingAI
+    from src.ui_settings import SettingsWindow
+
+    window = tk.Tk()
+    window.withdraw()
+    local = LocalTypingAI(db_path=learner.db_path)
+    try:
+        config = AppConfig()
+        ai = AICorrector(config, local_ai=local)
+        settings = SettingsWindow(window, config, lex, learner, decoder, ai,
+                                  lambda: True, lambda enabled: None, lambda: None, lambda: None,
+                                  local_ai=local)
+        settings.show(0, display=False)
+        tabs = settings._notebook.tabs()
+        assert len(tabs) == 6, "Settings tabs did not build"
+        for index in range(len(tabs)):
+            settings.show(index, display=False)
+            window.update_idletasks()
+        settings.show(0, display=False)
+    finally:
+        local.close()
+        window.destroy()
 
 
 def run_cli_test() -> int:
@@ -124,6 +159,8 @@ def main() -> int:
     if args.cli_test:
         return run_cli_test()
 
+    from src.diagnostics import enable
+    enable()
     from src.app import BlindZhuyinApp
 
     cfg = AppConfig.load()

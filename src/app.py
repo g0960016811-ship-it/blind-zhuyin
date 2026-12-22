@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
@@ -11,6 +12,7 @@ from typing import List, Optional, Tuple
 from src.ai_corrector import AICorrector
 from src.config import AppConfig
 from src.decoder import DecodeResult, FuzzyDecoder, SentenceCandidate
+from src.diagnostics import report_exception
 from src.keyboard_detect import (
     PRESET_PROFILES,
     DetectedKeyboard,
@@ -104,6 +106,7 @@ class BlindZhuyinApp:
         self._ai_after_id: Optional[str] = None
 
         self._event_queue: queue.Queue = queue.Queue()
+        self._settings_requests: queue.SimpleQueue = queue.SimpleQueue()
         self._hook: Optional[GlobalKeyboardHook] = None
         self._tray: Optional[SystemTrayIcon] = None
         self._mutex_handle: Optional[int] = None
@@ -875,6 +878,15 @@ class BlindZhuyinApp:
                 had_event = True
         except queue.Empty:
             pass
+        # The tray callback runs on a native Windows thread. Open Tk windows only here.
+        requested_tab = None
+        try:
+            while True:
+                requested_tab = self._settings_requests.get_nowait()
+        except queue.Empty:
+            pass
+        if requested_tab is not None:
+            self._show_settings(requested_tab)
         # Adaptive polling: ultra-responsive when typing, near-zero CPU when idle/paused
         if had_event or self.is_composing():
             interval_ms = 8
@@ -902,8 +914,19 @@ class BlindZhuyinApp:
         self._refresh_learning_box()
 
     def _open_settings_threadsafe(self, tab: int = 0) -> None:
-        if self.root:
-            self.root.after(0, lambda: self.settings.show(tab) if self.settings else None)
+        if self.root and not self._quitting:
+            self._settings_requests.put(tab)
+
+    def _show_settings(self, tab: int = 0) -> None:
+        if not self.settings or not self.root or self._quitting:
+            return
+        try:
+            self._clear_composition()
+            self.settings.show(tab)
+        except Exception:
+            report_exception(*sys.exc_info())
+            from tkinter import messagebox
+            messagebox.showwarning("設定無法開啟", "盲打注音會繼續執行。請重試設定，若仍失敗可回報本機 diagnostics.log。", parent=self.root)
 
     def _show_first_run_welcome(self) -> None:
         if self._quitting or not self.root or self.config.first_run_guide_shown:
@@ -1015,6 +1038,7 @@ class BlindZhuyinApp:
 
         enable_dpi_awareness()
         self.root = tk.Tk()
+        self.root.report_callback_exception = report_exception
         self.root.withdraw()
 
         self.bar = FloatingCandidateBar(
@@ -1107,7 +1131,7 @@ class BlindZhuyinApp:
             self.bar.show_toast(f"⚠ 鍵盤監聽啟動失敗：{self._hook.error}", active=False, duration_ms=3000)
 
         if open_settings_on_start:
-            self.settings.show(0)
+            self._show_settings(0)
 
         self.root.after(8, self._poll_events)
         self.root.after(250, self._poll_windows_ime_state)

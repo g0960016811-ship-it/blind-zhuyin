@@ -79,11 +79,23 @@ def main() -> int:
 
     print(f"\n[1/5] 更新版本號為 v{raw_ver}...")
     _update_version_file(raw_ver)
+    readme = ROOT / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    text = re.sub(r"(?:BlindZhuyin-v[0-9.]+-Windows-Installer|Windows-(?:Recovery|Update)-v[0-9.]+)\.zip",
+                  f"Windows-Update-v{raw_ver}.zip", text)
+    readme.write_text(text, encoding="utf-8")
 
     print("[2/5] 執行單元測試...")
     t_proc = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=str(ROOT), env=env)
     if t_proc.returncode != 0:
         print("單元測試失敗，已中止發布！請先修正問題。")
+        return 1
+
+    print("驗證 Windows 更新及安裝回復流程...")
+    integration = subprocess.run([sys.executable, str(ROOT / "scripts" / "verify_windows_update.py")],
+                                 cwd=str(ROOT), env=env)
+    if integration.returncode != 0:
+        print("Windows 更新整合測試失敗，已中止發布！")
         return 1
 
     print("[3/5] 打包免安裝一鍵安裝資源包...")
@@ -100,6 +112,18 @@ def main() -> int:
     if not zip_path.exists():
         print(f"找不到打包檔案：{zip_path}")
         return 1
+
+    # Exercise the actual release executable, including all hidden settings tabs.
+    checked = subprocess.run([str(ROOT / "dist" / "BlindZhuyin.exe"), "--self-check"],
+                             cwd=str(ROOT), env=env, timeout=60,
+                             creationflags=0x08000000 if sys.platform == "win32" else 0)
+    if checked.returncode != 0:
+        print("封裝後的 EXE 自我檢查失敗，已中止發布！")
+        return 1
+
+    # Legacy updaters ignore this name, preventing them from running the old unsafe script.
+    safe_zip = zip_path.with_name(f"Windows-Update-v{raw_ver}.zip")
+    shutil.copy2(zip_path, safe_zip)
 
     print("[4/5] 提交並推送原始碼到 GitHub...")
     subprocess.run([git_exe, "add", "."], cwd=str(ROOT), env=env, check=True)
@@ -119,9 +143,10 @@ def main() -> int:
                 "release",
                 "create",
                 f"v{raw_ver}",
-                str(zip_path),
+                str(safe_zip),
                 "--title",
                 f"BlindZhuyin v{raw_ver} (Windows 一鍵安裝資源包)",
+                "--latest",
                 "--notes-file",
                 notes_path,
             ],

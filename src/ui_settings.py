@@ -70,44 +70,54 @@ class SettingsWindow:
         self._var_preset: Optional[tk.StringVar] = None
         self._var_debounce: Optional[tk.StringVar] = None
 
-    def show(self, initial_tab: int = 0) -> None:
+    def show(self, initial_tab: int = 0, *, display: bool = True) -> None:
         if self._win is not None and self._win.winfo_exists():
-            self._win.deiconify()
-            self._win.lift()
-            self._win.focus_force()
             if self._notebook is not None:
                 self._notebook.select(initial_tab)
             self._refresh_stats()
+            if display:
+                self._win.deiconify()
+                self._win.lift()
+                self._win.focus_set()
             return
 
         win = tk.Toplevel(self.root)
-        win.title("BlindZhuyin 盲打注音容錯助手 — 設定與習慣分析")
-        win.geometry("680x500")
-        win.minsize(620, 440)
-        win.configure(bg="#F8FAFC")
-        win.protocol("WM_DELETE_WINDOW", win.withdraw)
+        win.withdraw()
         self._win = win
-
-        style = ttk.Style(win)
         try:
-            style.theme_use("vista")
+            win.title("BlindZhuyin 盲打注音容錯助手 — 設定與習慣分析")
+            win.geometry("680x500")
+            win.minsize(620, 440)
+            win.configure(bg="#F8FAFC")
+            win.protocol("WM_DELETE_WINDOW", win.withdraw)
+
+            style = ttk.Style(win)
+            try:
+                style.theme_use("vista")
+            except tk.TclError:
+                pass
+
+            nb = ttk.Notebook(win)
+            nb.pack(fill="both", expand=True, padx=10, pady=10)
+            self._notebook = nb
+            self._build_general_tab(nb)
+            self._build_keyboard_tab(nb)
+            self._build_stats_tab(nb)
+            self._build_ai_tab(nb)
+            self._build_test_tab(nb)
+            self._build_appearance_tab(nb)
+            nb.select(initial_tab)
+            self._refresh_stats()
+            self.refresh_keyboard_info()
+            if display:
+                win.deiconify()
+                win.lift()
+                win.focus_set()
         except Exception:
-            pass
-
-        nb = ttk.Notebook(win)
-        nb.pack(fill="both", expand=True, padx=10, pady=10)
-        self._notebook = nb
-
-        self._build_general_tab(nb)
-        self._build_keyboard_tab(nb)
-        self._build_stats_tab(nb)
-        self._build_ai_tab(nb)
-        self._build_test_tab(nb)
-        self._build_appearance_tab(nb)
-
-        nb.select(initial_tab)
-        self._refresh_stats()
-        self.refresh_keyboard_info()
+            win.destroy()
+            self._win = None
+            self._notebook = None
+            raise
 
     def _build_appearance_tab(self, nb: ttk.Notebook) -> None:
         frame = ttk.Frame(nb, padding=18)
