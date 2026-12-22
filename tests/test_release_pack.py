@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 import zipfile
@@ -28,4 +29,5 @@ class TestReleasePack(unittest.TestCase):
                 for name in ("點我一鍵安裝.bat", "點我移除盲打注音.bat"):
                     batch = zf.read(f"BlindZhuyin-v1.3.2/{name}")
                     self.assertIn(b"\r\n# BLINDZHUYIN_POWERSHELL_PAYLOAD\r\n", batch)
+                self.assertIn(hashlib.sha256(exe.read_bytes()).hexdigest().encode(), zf.read("BlindZhuyin-v1.3.2/點我一鍵安裝.bat"))
                 self.assertIsNone(zf.testzip())

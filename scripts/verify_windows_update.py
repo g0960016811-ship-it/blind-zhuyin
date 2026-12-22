@@ -128,13 +128,15 @@ def main():
                 (install / 'BlindZhuyin.exe.previous.bak').write_bytes(b'old backup')
                 (install / 'apply_update.ps1').write_text('obsolete')
             shutil.copy2(root / f'{staged_kind}.exe', package / 'BlindZhuyin.exe')
+            Path(str(package / 'BlindZhuyin.exe') + ':Zone.Identifier').write_text('[ZoneTransfer]\nZoneId=3\n')
             source = (PROJECT_DIR / "installer" / "install.ps1").read_text(encoding='utf-8-sig')
             # Redirect only the desktop shortcut and pause prompt to keep real user files untouched.
             desktop_ps = "'" + str(desktop).replace("'", "''") + "'"
             source = source.replace("[Environment]::GetFolderPath('Desktop')", desktop_ps)
             source = '\n'.join(line for line in source.splitlines() if not line.strip().startswith('Read-Host '))
             batch = package / '點我一鍵安裝.bat'
-            batch.write_bytes(build_embedded_batch(PROJECT_DIR / 'installer' / '點我一鍵安裝.bat', source))
+            expected_hash = digest(package / 'BlindZhuyin.exe') if staged_kind != 'invalid' else '0' * 64
+            batch.write_bytes(build_embedded_batch(PROJECT_DIR / 'installer' / '點我一鍵安裝.bat', source, expected_hash))
             assert not (package / 'install.ps1').exists()
             env = {**os.environ, 'LOCALAPPDATA': str(local), 'APPDATA': str(appdata), 'TEMP': str(tempdir), 'TMP': str(tempdir)}
             try:
@@ -143,6 +145,12 @@ def main():
                 if staged_kind == 'new':
                     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
                     assert digest(target) == digest(root / 'new.exe')
+                    try:
+                        Path(str(target) + ':Zone.Identifier').read_text()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise AssertionError('Verified installed EXE still has the download marker')
                     assert (desktop / '盲打注音 BlindZhuyin.lnk').exists()
                     assert (appdata / 'Microsoft/Windows/Start Menu/Programs/Startup/BlindZhuyin.lnk').exists()
                     assert not list(install.glob('BlindZhuyin.exe*.bak')), list(install.iterdir())
@@ -159,11 +167,11 @@ def main():
                 cleanup.write_text(f"Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq {target_ps} }} | Stop-Process -Force -ErrorAction SilentlyContinue", encoding='utf-8-sig')
                 run_ps(cleanup, timeout=10)
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            futures = [executor.submit(installer_case, 'fresh', 'new', False), executor.submit(installer_case, 'upgrade', 'new'),
-                       executor.submit(installer_case, 'rollback', 'bad'), executor.submit(installer_case, 'invalid', 'invalid')]
-            for future in futures:
-                future.result()
+        # The real installer closes every previous BlindZhuyin instance, so install cases run sequentially.
+        installer_case('fresh', 'new', False)
+        installer_case('upgrade', 'new')
+        installer_case('rollback', 'bad')
+        installer_case('invalid', 'invalid')
     print('All eight Windows updater and installer integration scenarios passed.')
 
 

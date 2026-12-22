@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import subprocess
 import sys
 import zipfile
@@ -29,8 +30,10 @@ def build_exe() -> Path:
     return exe_path
 
 
-def build_embedded_batch(template: Path, script_text: str) -> bytes:
+def build_embedded_batch(template: Path, script_text: str, exe_hash: str = "") -> bytes:
     """Generate a standalone BAT with the complete PowerShell installer embedded."""
+    if exe_hash:
+        script_text = script_text.replace("__BLINDZHUYIN_EXE_SHA256__", exe_hash)
     text = template.read_text(encoding="ascii").rstrip() + "\n# BLINDZHUYIN_POWERSHELL_PAYLOAD\n" + script_text.lstrip("\ufeff")
     return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
 
@@ -50,12 +53,14 @@ def package_installer_zip(exe_path: Path, version: str = __version__) -> Path:
 
     print(f"[2/2] 正在封裝資源包：{zip_path.name}...")
     zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with exe_path.open("rb") as executable:
+        exe_hash = hashlib.file_digest(executable, "sha256").hexdigest()
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for src, arcname in files:
             zf.write(src, arcname=arcname)
         for name, script in (("點我一鍵安裝.bat", "install.ps1"), ("點我移除盲打注音.bat", "uninstall.ps1")):
             payload = (ROOT / "installer" / script).read_text(encoding="utf-8-sig")
-            zf.writestr(f"{top_dir}/{name}", build_embedded_batch(ROOT / "installer" / name, payload))
+            zf.writestr(f"{top_dir}/{name}", build_embedded_batch(ROOT / "installer" / name, payload, exe_hash))
 
     # Verify archive integrity
     with zipfile.ZipFile(zip_path, "r") as zf:

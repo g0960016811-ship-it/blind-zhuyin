@@ -6,6 +6,13 @@ $SrcDir = if ($env:BLINDZHUYIN_BAT_PATH) { Split-Path -Parent $env:BLINDZHUYIN_B
 $InstallDir = Join-Path $env:LOCALAPPDATA 'BlindZhuyin'
 $ExeSrc = Join-Path $SrcDir 'BlindZhuyin.exe'
 $ExeDst = Join-Path $InstallDir 'BlindZhuyin.exe'
+$PackageHash = '__BLINDZHUYIN_EXE_SHA256__'
+$LogPath = Join-Path $env:LOCALAPPDATA 'BlindZhuyin-install.log'
+
+function Write-InstallLog([string]$Message) {
+    try { Add-Content -LiteralPath $LogPath -Value "$(Get-Date -Format s) $Message" -Encoding UTF8 } catch {}
+}
+Write-InstallLog 'Installer started.'
 
 Write-Host ''
 Write-Host '================================================' -ForegroundColor Green
@@ -15,7 +22,7 @@ Write-Host ''
 
 if (-not (Test-Path $ExeSrc)) {
     Write-Host '[錯誤] 找不到 BlindZhuyin.exe！請先將整個壓縮檔解壓縮後再執行。' -ForegroundColor Red
-    Read-Host '請按 Enter 鍵結束'
+    Write-Host "安裝紀錄：$LogPath" -ForegroundColor Gray
     exit 1
 }
 
@@ -100,22 +107,23 @@ function Restore-Previous {
 
 try {
     Write-Host '[1/4] 驗證新版執行檔，保留目前的程式與學習資料...' -ForegroundColor Cyan
-    $Check = Start-Process -FilePath $ExeSrc -ArgumentList '--self-check' -WorkingDirectory $SrcDir -WindowStyle Hidden -PassThru
-    if (-not $Check.WaitForExit(45000)) {
-        Stop-Process -Id $Check.Id -Force -ErrorAction SilentlyContinue
-        throw '新版執行檔驗證逾時。'
-    }
-    if ($Check.ExitCode -ne 0) { throw '新版執行檔驗證失敗。' }
+    $ExpectedHash = Get-InstallHash $ExeSrc
+    $VerifiedPackage = $PackageHash -match '^[A-Fa-f0-9]{64}$'
+    if ($VerifiedPackage -and $ExpectedHash -ine $PackageHash) { throw '安裝包 SHA-256 不符，請重新取得官方完整安裝包。' }
+    $Header = [IO.File]::OpenRead($ExeSrc)
+    try { if ($Header.ReadByte() -ne 77 -or $Header.ReadByte() -ne 90) { throw '無效的 Windows 執行檔。' } }
+    finally { $Header.Dispose() }
     if (-not (Test-Path -LiteralPath $InstallDir)) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
     Copy-Item -LiteralPath $ExeSrc -Destination $Pending -ErrorAction Stop
-    $ExpectedHash = Get-InstallHash $ExeSrc
     if ((Get-InstallHash $Pending) -ne $ExpectedHash) { throw '安裝檔案驗證失敗。' }
+    Write-InstallLog 'Source and staged file verified; no preliminary executable launch.'
 
     Write-Host '[2/4] 關閉舊版程式並安全安裝至本機資料夾...' -ForegroundColor Cyan
+    Write-InstallLog 'Replacing previous executable.'
     Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue | Where-Object {
-        try { $_.Path -and (($_.Path -ieq $ExeDst) -or ($_.Path -ieq $ExeSrc)) } catch { $false }
+        try { $_.Path -and [IO.Path]::GetFileName($_.Path) -ieq 'BlindZhuyin.exe' } catch { $false }
     } | Stop-Process -Force -ErrorAction SilentlyContinue
     for ($Attempt = 0; $Attempt -lt 30; $Attempt++) {
         try {
@@ -132,6 +140,14 @@ try {
         }
     }
     if (-not $Replaced -or (Get-InstallHash $ExeDst) -ne $ExpectedHash) { throw '安裝後檔案驗證失敗。' }
+    # Match the original installer workflow: the verified official executable is installed
+    # first, then its downloaded-file marker is cleared on this installed copy only.
+    if ($VerifiedPackage) {
+        try { Unblock-File -LiteralPath $ExeDst -ErrorAction Stop; Write-InstallLog 'Verified installed executable prepared for launch.' }
+        catch { Write-InstallLog ('Windows file marker unchanged: ' + $_.Exception.Message) }
+    }
+    Write-InstallLog 'Installed file verified.'
+
     $files = @('README.md', 'LICENSE', 'LICENSE-McBopomofo.txt', '點我移除盲打注音.bat')
     foreach ($f in $files) {
         $src = Join-Path $SrcDir $f
@@ -140,6 +156,7 @@ try {
         }
     }
 } catch {
+    Write-InstallLog ("Installation failed: " + $_.Exception.Message)
     Write-Host "[安裝失敗] $($_.Exception.Message)" -ForegroundColor Red
     try {
         Restore-Previous
@@ -150,12 +167,13 @@ try {
     } catch { Write-Host "[回復失敗] $($_.Exception.Message)" -ForegroundColor Red }
     if (Test-Path -LiteralPath $Pending -PathType Leaf) { Remove-Item -LiteralPath $Pending -Force -ErrorAction SilentlyContinue }
     Write-Host '請保留原本的學習資料，並確認 Windows 安全性保護歷程是否有攔截紀錄。' -ForegroundColor Yellow
-    Read-Host '請按 Enter 鍵結束'
+    Write-Host "安裝紀錄：$LogPath" -ForegroundColor Gray
     exit 1
 }
 
 try {
 Write-Host '[3/4] 建立桌面捷徑、開始功能表與開機自動啟動...' -ForegroundColor Cyan
+Write-InstallLog 'Creating shortcuts.'
 $ws = New-Object -ComObject WScript.Shell
 $desktopDir = [Environment]::GetFolderPath('Desktop')
 $programsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
@@ -181,10 +199,16 @@ foreach ($sc in $shortcuts) {
 }
 
 Write-Host '[4/4] 啟動 BlindZhuyin 並確認狀態...' -ForegroundColor Cyan
-    $Started = Start-Process -FilePath $ExeDst -WorkingDirectory $InstallDir -WindowStyle Hidden -PassThru
+    Write-InstallLog 'Launching installed application.'
+    $Started = Start-Process -FilePath $ExeDst -WorkingDirectory $InstallDir -PassThru
     Start-Sleep -Seconds 8
     $Started.Refresh()
-    if ($Started.HasExited -or -not (Test-Path -LiteralPath $ExeDst -PathType Leaf)) { throw '新版程式未能持續執行。' }
+    if ($Started.HasExited -or -not (Test-Path -LiteralPath $ExeDst -PathType Leaf)) {
+        $ExitDetail = if ($Started.HasExited) { $Started.ExitCode } else { 'file missing' }
+        throw "新版程式未能持續執行。結束代碼：$ExitDetail"
+    }
+    Write-InstallLog "Installed application running. PID=$($Started.Id)"
+
     # When the verified new program is running, obsolete backups and staging can be removed.
     try {
     $Removed = Remove-OldProgramFiles
@@ -209,6 +233,7 @@ Write-Host '[4/4] 啟動 BlindZhuyin 並確認狀態...' -ForegroundColor Cyan
     Write-Host '  安裝完成！BlindZhuyin 已成功在背景啟動。' -ForegroundColor Green
     Write-Host '================================================' -ForegroundColor Green
 } catch {
+    Write-InstallLog ("Launch failed: " + $_.Exception.Message)
     Write-Host "[啟動失敗] $($_.Exception.Message)" -ForegroundColor Red
     if ($Started -and -not $Started.HasExited) {
         Stop-Process -Id $Started.Id -Force -ErrorAction SilentlyContinue
@@ -216,7 +241,7 @@ Write-Host '[4/4] 啟動 BlindZhuyin 並確認狀態...' -ForegroundColor Cyan
     }
     try { Restore-Previous } catch { Write-Host "[回復失敗] $($_.Exception.Message)" -ForegroundColor Red }
     Write-Host '請檢查 Windows 安全性保護歷程是否有攔截紀錄，並回報此錯誤。' -ForegroundColor Yellow
-    Read-Host '請按 Enter 鍵結束'
+    Write-Host "安裝紀錄：$LogPath" -ForegroundColor Gray
     exit 1
 }
 Write-Host ''
@@ -231,4 +256,5 @@ Write-Host '  5. 想移除可執行「點我移除盲打注音.bat」（個人�
 Write-Host ''
 Write-Host "安裝位置：$InstallDir" -ForegroundColor Gray
 Write-Host ''
-Read-Host '請按 Enter 鍵關閉視窗'
+Write-InstallLog 'Installation completed.'
+Write-Host "安裝紀錄：$LogPath" -ForegroundColor Gray
