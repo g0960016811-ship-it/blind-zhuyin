@@ -12,6 +12,7 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
 from src.updater import build_apply_update_ps1
+from scripts.build_release_pack import build_embedded_batch
 
 FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -115,32 +116,42 @@ def main():
             package = work / 'package'; package.mkdir()
             desktop = work / 'desktop'; desktop.mkdir()
             appdata = work / 'appdata'; appdata.mkdir()
+            personal = appdata / 'BlindZhuyin'; personal.mkdir()
+            (personal / 'config.json').write_text('preserve-me')
             local = work / 'local'; local.mkdir()
+            tempdir = work / 'temp'; tempdir.mkdir()
             install = local / 'BlindZhuyin'
             install.mkdir()
             target = install / 'BlindZhuyin.exe'
             if prior:
                 shutil.copy2(root / 'old.exe', target)
+                (install / 'BlindZhuyin.exe.previous.bak').write_bytes(b'old backup')
+                (install / 'apply_update.ps1').write_text('obsolete')
             shutil.copy2(root / f'{staged_kind}.exe', package / 'BlindZhuyin.exe')
             source = (PROJECT_DIR / "installer" / "install.ps1").read_text(encoding='utf-8-sig')
             # Redirect only the desktop shortcut and pause prompt to keep real user files untouched.
             desktop_ps = "'" + str(desktop).replace("'", "''") + "'"
             source = source.replace("[Environment]::GetFolderPath('Desktop')", desktop_ps)
             source = '\n'.join(line for line in source.splitlines() if not line.strip().startswith('Read-Host '))
-            script = package / 'install.ps1'; script.write_text(source, encoding='utf-8-sig')
-            env = {**os.environ, 'LOCALAPPDATA': str(local), 'APPDATA': str(appdata)}
+            batch = package / '點我一鍵安裝.bat'
+            batch.write_bytes(build_embedded_batch(PROJECT_DIR / 'installer' / '點我一鍵安裝.bat', source))
+            assert not (package / 'install.ps1').exists()
+            env = {**os.environ, 'LOCALAPPDATA': str(local), 'APPDATA': str(appdata), 'TEMP': str(tempdir), 'TMP': str(tempdir)}
             try:
-                result = run_ps(script, timeout=70, env=env)
+                result = subprocess.run(f'cmd.exe /d /s /c ""{batch}""', creationflags=FLAGS,
+                                        capture_output=True, input=b"\r\n", timeout=75, env=env)
                 if staged_kind == 'new':
                     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
                     assert digest(target) == digest(root / 'new.exe')
                     assert (desktop / '盲打注音 BlindZhuyin.lnk').exists()
                     assert (appdata / 'Microsoft/Windows/Start Menu/Programs/Startup/BlindZhuyin.lnk').exists()
-                    if prior:
-                        assert digest(Path(str(target) + '.previous.bak')) == digest(root / 'old.exe')
+                    assert not list(install.glob('BlindZhuyin.exe*.bak')), list(install.iterdir())
+                    assert not (install / 'apply_update.ps1').exists()
+                    assert (personal / 'config.json').read_text() == 'preserve-me'
                 else:
                     assert result.returncode != 0, (result.returncode, result.stdout, result.stderr)
                     assert digest(target) == digest(root / 'old.exe'), result.stdout
+                    assert (personal / 'config.json').read_text() == 'preserve-me'
                 print('installer', name, 'PASSED', flush=True)
             finally:
                 cleanup = work / 'cleanup.ps1'

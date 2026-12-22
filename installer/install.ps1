@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$SrcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SrcDir = if ($env:BLINDZHUYIN_BAT_PATH) { Split-Path -Parent $env:BLINDZHUYIN_BAT_PATH } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $InstallDir = Join-Path $env:LOCALAPPDATA 'BlindZhuyin'
 $ExeSrc = Join-Path $SrcDir 'BlindZhuyin.exe'
 $ExeDst = Join-Path $InstallDir 'BlindZhuyin.exe'
@@ -32,6 +32,50 @@ function Get-InstallHash([string]$Path) {
     $Stream = [IO.File]::OpenRead($Path)
     try { [BitConverter]::ToString($Hash.ComputeHash($Stream)).Replace('-', '') }
     finally { $Stream.Dispose(); $Hash.Dispose() }
+}
+
+function Remove-OldProgramFiles {
+    # The current executable and all user data under %APPDATA% are deliberately outside these lists.
+    $ProgramRoot = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+    $CleanupCount = 0
+    $LegacyNames = @('install.ps1', 'uninstall.ps1', 'BlindZhuyin_new.exe', 'BlindZhuyin_old.exe',
+                     'BlindZhuyin_backup.exe', 'BlindZhuyin.exe.bak', 'apply_update.ps1', 'apply_update.bat')
+    Get-ChildItem -LiteralPath $ProgramRoot -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($_.Name -in $LegacyNames -or $_.Name -match '^BlindZhuyin\.exe\.(?:previous\.bak|(?:update|install|failed)-[0-9a-fA-F]{32}\.(?:tmp|bak))$') -and
+            [IO.Path]::GetFullPath($_.DirectoryName).TrimEnd('\') -ieq $ProgramRoot -and
+            -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop; $CleanupCount++ } catch {}
+        }
+    }
+
+    # Do not touch staging files if an old update script may still be running.
+    try {
+        $Active = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='cmd.exe'" -ErrorAction Stop | Where-Object {
+            $_.ProcessId -ne $PID -and $_.CommandLine -match 'BlindZhuyin_update[^\r\n]*apply_update\.(?:ps1|bat)'
+        })
+        if ($Active.Count -gt 0) { return $CleanupCount }
+    } catch { return $CleanupCount }
+
+    $TempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    Get-ChildItem -LiteralPath $TempRoot -Directory -Force -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match '^BlindZhuyin_update(?:_[a-zA-Z0-9_-]+)?$' -and
+        [IO.Path]::GetFullPath($_.Parent.FullName).TrimEnd('\') -ieq $TempRoot -and
+        -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    } | ForEach-Object {
+        $Stage = $_.FullName
+        Get-ChildItem -LiteralPath $Stage -File -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -in @('BlindZhuyin_new.exe', 'BlindZhuyin.exe', 'BlindZhuyin_update.zip', 'apply_update.ps1', 'apply_update.bat') -or
+            $_.Name -match '^(?:BlindZhuyin-v[0-9.]+-Windows(?:-Installer)?|Windows-(?:Update|Recovery)-v[0-9.]+)\.zip$'
+        } | ForEach-Object {
+            if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop; $CleanupCount++ } catch {}
+            }
+        }
+        if (@(Get-ChildItem -LiteralPath $Stage -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+            Remove-Item -LiteralPath $Stage -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $CleanupCount
 }
 
 function Restore-Previous {
@@ -88,7 +132,7 @@ try {
         }
     }
     if (-not $Replaced -or (Get-InstallHash $ExeDst) -ne $ExpectedHash) { throw '安裝後檔案驗證失敗。' }
-    $files = @('README.md', 'LICENSE', 'LICENSE-McBopomofo.txt', '點我移除盲打注音.bat', 'uninstall.ps1')
+    $files = @('README.md', 'LICENSE', 'LICENSE-McBopomofo.txt', '點我移除盲打注音.bat')
     foreach ($f in $files) {
         $src = Join-Path $SrcDir $f
         if (Test-Path -LiteralPath $src -PathType Leaf) {
@@ -123,6 +167,7 @@ $shortcuts = @(
     @{ Path = (Join-Path $startupDir 'BlindZhuyin.lnk'); Desc = 'BlindZhuyin 開機自動啟動' }
 )
 foreach ($sc in $shortcuts) {
+    try {
     $parent = Split-Path -Parent $sc.Path
     if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     $lnk = $ws.CreateShortcut($sc.Path)
@@ -132,6 +177,7 @@ foreach ($sc in $shortcuts) {
     $lnk.IconLocation = "$ExeDst,0"
     $lnk.Description = $sc.Desc
     $lnk.Save()
+    } catch { Write-Host "[捷徑提醒] $($sc.Path)：$($_.Exception.Message)" -ForegroundColor Yellow }
 }
 
 Write-Host '[4/4] 啟動 BlindZhuyin 並確認狀態...' -ForegroundColor Cyan
@@ -139,9 +185,25 @@ Write-Host '[4/4] 啟動 BlindZhuyin 並確認狀態...' -ForegroundColor Cyan
     Start-Sleep -Seconds 8
     $Started.Refresh()
     if ($Started.HasExited -or -not (Test-Path -LiteralPath $ExeDst -PathType Leaf)) { throw '新版程式未能持續執行。' }
-    if (Test-Path -LiteralPath $Backup -PathType Leaf) {
-        try { Move-Item -LiteralPath $Backup -Destination "$ExeDst.previous.bak" -Force } catch {}
+    # When the verified new program is running, obsolete backups and staging can be removed.
+    try {
+    $Removed = Remove-OldProgramFiles
+    $Canonical = @($shortcuts | ForEach-Object { [IO.Path]::GetFullPath($_.Path) })
+    foreach ($Folder in @($desktopDir, $programsDir, $startupDir)) {
+        Get-ChildItem -LiteralPath $Folder -Filter '*.lnk' -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.BaseName -match 'BlindZhuyin|盲打注音' -and [IO.Path]::GetFullPath($_.FullName) -notin $Canonical
+        } | ForEach-Object {
+            try {
+                $OldShortcut = $ws.CreateShortcut($_.FullName)
+                if ($OldShortcut.TargetPath -and [IO.Path]::GetFileName($OldShortcut.TargetPath) -ieq 'BlindZhuyin.exe') {
+                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
+                    $Removed++
+                }
+            } catch {}
+        }
     }
+    Write-Host "已清理 $Removed 個舊版程式或暫存檔案。個人學習紀錄與設定已保留。" -ForegroundColor Green
+    } catch { Write-Host "[清理提醒] $($_.Exception.Message)；新版程式已正常啟動。" -ForegroundColor Yellow }
     Write-Host ''
     Write-Host '================================================' -ForegroundColor Green
     Write-Host '  安裝完成！BlindZhuyin 已成功在背景啟動。' -ForegroundColor Green

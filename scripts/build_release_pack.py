@@ -29,14 +29,16 @@ def build_exe() -> Path:
     return exe_path
 
 
+def build_embedded_batch(template: Path, script_text: str) -> bytes:
+    """Generate a standalone BAT with the complete PowerShell installer embedded."""
+    text = template.read_text(encoding="ascii").rstrip() + "\n# BLINDZHUYIN_POWERSHELL_PAYLOAD\n" + script_text.lstrip("\ufeff")
+    return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+
+
 def package_installer_zip(exe_path: Path, version: str = __version__) -> Path:
     zip_path = ROOT / "dist" / f"BlindZhuyin-v{version}-Windows-Installer.zip"
     top_dir = f"BlindZhuyin-v{version}"
     files = [
-        (ROOT / "installer" / "點我一鍵安裝.bat", f"{top_dir}/點我一鍵安裝.bat"),
-        (ROOT / "installer" / "點我移除盲打注音.bat", f"{top_dir}/點我移除盲打注音.bat"),
-        (ROOT / "installer" / "install.ps1", f"{top_dir}/install.ps1"),
-        (ROOT / "installer" / "uninstall.ps1", f"{top_dir}/uninstall.ps1"),
         (exe_path, f"{top_dir}/BlindZhuyin.exe"),
         (ROOT / "README.md", f"{top_dir}/README.md"),
         (ROOT / "LICENSE", f"{top_dir}/LICENSE"),
@@ -51,12 +53,19 @@ def package_installer_zip(exe_path: Path, version: str = __version__) -> Path:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for src, arcname in files:
             zf.write(src, arcname=arcname)
+        for name, script in (("點我一鍵安裝.bat", "install.ps1"), ("點我移除盲打注音.bat", "uninstall.ps1")):
+            payload = (ROOT / "installer" / script).read_text(encoding="utf-8-sig")
+            zf.writestr(f"{top_dir}/{name}", build_embedded_batch(ROOT / "installer" / name, payload))
 
     # Verify archive integrity
     with zipfile.ZipFile(zip_path, "r") as zf:
         bad = zf.testzip()
         if bad is not None:
             raise RuntimeError(f"壓縮檔損毀：{bad}")
+        for filename in ("點我一鍵安裝.bat", "點我移除盲打注音.bat"):
+            batch = zf.read(f"{top_dir}/{filename}")
+            if b"\r\n# BLINDZHUYIN_POWERSHELL_PAYLOAD\r\n" not in batch:
+                raise RuntimeError(f"安裝腳本未內嵌：{filename}")
         total = len(zf.infolist())
 
     mb = zip_path.stat().st_size / (1024 * 1024)
