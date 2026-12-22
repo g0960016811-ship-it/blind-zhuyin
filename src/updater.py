@@ -188,68 +188,103 @@ def download_and_stage_update(
         return False, f"下載更新失敗：{exc}", None
 
 
+def _ps_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def build_apply_update_ps1(
+    staged_exe: Path,
+    target_exe: Path,
+    current_pid: int,
+) -> str:
+    """Build a silent PowerShell self-replace script (handles Unicode paths, no console children)."""
+    stage_dir = staged_exe.parent
+    src_q = _ps_single_quote(str(staged_exe))
+    dst_q = _ps_single_quote(str(target_exe))
+    dir_q = _ps_single_quote(str(stage_dir))
+    return (
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        f"$TargetPid = {int(current_pid)}\n"
+        f"$Src = {src_q}\n"
+        f"$Dst = {dst_q}\n"
+        f"$WorkDir = {dir_q}\n"
+        "\n"
+        "Wait-Process -Id $TargetPid -Timeout 6 -ErrorAction SilentlyContinue\n"
+        "if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {\n"
+        "    Stop-Process -Id $TargetPid -Force -ErrorAction SilentlyContinue\n"
+        "    Start-Sleep -Milliseconds 300\n"
+        "}\n"
+        "$DstNorm = $Dst.ToLowerInvariant()\n"
+        "Get-Process -Name 'BlindZhuyin' -ErrorAction SilentlyContinue | ForEach-Object {\n"
+        "    try {\n"
+        "        if ($_.Path -and ($_.Path.ToLowerInvariant() -eq $DstNorm)) {\n"
+        "            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue\n"
+        "        }\n"
+        "    } catch {}\n"
+        "}\n"
+        "\n"
+        "$copied = $false\n"
+        "for ($i = 0; $i -lt 15; $i++) {\n"
+        "    try {\n"
+        "        Copy-Item -LiteralPath $Src -Destination $Dst -Force -ErrorAction Stop\n"
+        "        $copied = $true\n"
+        "        break\n"
+        "    } catch {\n"
+        "        Start-Sleep -Milliseconds 500\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "if ($copied) {\n"
+        "    Unblock-File -LiteralPath $Dst -ErrorAction SilentlyContinue\n"
+        "    $dstDir = Split-Path -Parent $Dst\n"
+        "    Start-Process -FilePath $Dst -WorkingDirectory $dstDir\n"
+        "    Start-Sleep -Seconds 1\n"
+        "    Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue\n"
+        "}\n"
+    )
+
+
 def launch_self_replace_and_restart(
     staged_exe: Path,
     target_exe: Path,
     current_pid: Optional[int] = None,
 ) -> Tuple[bool, str]:
-    """Launch a detached ASCII batch script that waits, replaces target_exe, and restarts."""
+    """Launch a 100% silent hidden PowerShell script to replace target_exe and restart."""
     if sys.platform != "win32":
         return False, "僅支援 Windows 自動更新"
 
     pid = int(current_pid if current_pid is not None else os.getpid())
     stage_dir = staged_exe.parent
-    bat_path = stage_dir / "apply_update.bat"
-    src_str = str(staged_exe.resolve())
-    dst_str = str(target_exe.resolve())
-    dir_str = str(stage_dir.resolve())
+    ps1_path = stage_dir / "apply_update.ps1"
+    ps1_content = build_apply_update_ps1(staged_exe.resolve(), target_exe.resolve(), pid)
 
-    # Pure ASCII script avoids cmd.exe code-page issues on all Windows locales
-    bat_content = f"""@echo off
-setlocal
-set "PID={pid}"
-set "SRC={src_str}"
-set "DST={dst_str}"
-set "WORKDIR={dir_str}"
-
-set /a WAIT_TRIES=0
-:wait_loop
-tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL
-if errorlevel 1 goto do_copy
-set /a WAIT_TRIES+=1
-if %WAIT_TRIES% GEQ 20 goto do_copy
-ping -n 2 127.0.0.1 >NUL
-goto wait_loop
-
-:do_copy
-set /a COPY_TRIES=0
-:copy_loop
-copy /Y "%SRC%" "%DST%" >NUL 2>&1
-if not errorlevel 1 goto do_start
-set /a COPY_TRIES+=1
-if %COPY_TRIES% GEQ 12 goto end_fail
-ping -n 2 127.0.0.1 >NUL
-goto copy_loop
-
-:do_start
-start "" "%DST%"
-timeout /t 2 /nobreak >NUL 2>&1
-rmdir /S /Q "%WORKDIR%" >NUL 2>&1
-exit /b 0
-
-:end_fail
-exit /b 1
-"""
     try:
-        bat_path.write_text(bat_content, encoding="ascii", errors="strict")
+        # UTF-8 BOM ensures Windows PowerShell 5.1 reads Chinese/Unicode paths properly
+        ps1_path.write_bytes(b"\xef\xbb\xbf" + ps1_content.encode("utf-8"))
     except Exception as exc:
-        return False, f"無法建立更新腳本（路徑可能含特殊字元）：{exc}"
+        return False, f"無法建立更新腳本：{exc}"
 
     try:
-        flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
+        CREATE_NO_WINDOW = 0x08000000
+        # IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS on Windows 11,
+        # otherwise Windows Terminal attaches and pops up a stuck black window.
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0  # SW_HIDE
         subprocess.Popen(
-            ["cmd.exe", "/c", str(bat_path)],
-            creationflags=flags,
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ps1_path),
+            ],
+            creationflags=CREATE_NO_WINDOW,
+            startupinfo=startupinfo,
             close_fds=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

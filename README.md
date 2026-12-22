@@ -7,7 +7,7 @@
 
 ## 快速下載與一鍵安裝（免裝 Python）
 
-1. 前往本專案的 **[Releases 頁面](../../releases/latest)**，下載 **`BlindZhuyin-v1.2.0-Windows-Installer.zip`**。
+1. 前往本專案的 **[Releases 頁面](../../releases/latest)**，下載 **`BlindZhuyin-v1.2.1-Windows-Installer.zip`**。
 2. **先解壓縮整個壓縮檔**到任意資料夾。
 3. 雙擊執行裡面的 **`點我一鍵安裝.bat`**，程式會自動幫你：
    - 安裝到 `%LOCALAPPDATA%\BlindZhuyin\`（不須系統管理員權限）

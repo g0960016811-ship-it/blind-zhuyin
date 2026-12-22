@@ -8,9 +8,11 @@ from unittest.mock import MagicMock, patch
 
 from src.config import AppConfig
 from src.updater import (
+    build_apply_update_ps1,
     check_for_updates_sync,
     extract_exe_from_zip,
     is_newer_version,
+    launch_self_replace_and_restart,
     parse_version,
     select_release_asset,
 )
@@ -113,6 +115,38 @@ class TestUpdater(unittest.TestCase):
             loaded = AppConfig.load(p)
             self.assertFalse(loaded.auto_check_updates)
             self.assertEqual(loaded.skipped_update_version, "1.2.0")
+
+    def test_build_apply_update_ps1_unicode_and_no_tasklist(self):
+        staged = Path(r"C:\Users\小明\AppData\Local\Temp\BlindZhuyin_update\BlindZhuyin_new.exe")
+        target = Path(r"C:\Users\O'Connor\AppData\Local\BlindZhuyin\BlindZhuyin.exe")
+        script = build_apply_update_ps1(staged, target, 4321)
+        self.assertIn("Wait-Process -Id $TargetPid", script)
+        self.assertIn("小明", script)
+        self.assertIn("O''Connor", script)
+        self.assertNotIn("tasklist", script.lower())
+        self.assertNotIn("find /i", script.lower())
+
+    @patch("src.updater.subprocess.Popen")
+    @patch("src.updater.sys.platform", "win32")
+    def test_launch_self_replace_silent_flags_and_bom(self, mock_popen):
+        with tempfile.TemporaryDirectory() as td:
+            staged = Path(td) / "BlindZhuyin_new.exe"
+            target = Path(td) / "BlindZhuyin.exe"
+            staged.write_bytes(b"MZ" + b"0" * 16)
+            ok, err = launch_self_replace_and_restart(staged, target, current_pid=9999)
+            self.assertTrue(ok, err)
+            ps1_path = Path(td) / "apply_update.ps1"
+            self.assertTrue(ps1_path.exists())
+            self.assertTrue(ps1_path.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            args, kwargs = mock_popen.call_args
+            cmd = args[0]
+            self.assertEqual(cmd[0].lower(), "powershell.exe")
+            self.assertIn("-WindowStyle", cmd)
+            flags = kwargs["creationflags"]
+            self.assertEqual(flags, 0x08000000)  # CREATE_NO_WINDOW only
+            self.assertEqual(flags & 0x00000008, 0)  # NO DETACHED_PROCESS
+            self.assertEqual(kwargs["startupinfo"].wShowWindow, 0)  # SW_HIDE
 
 
 if __name__ == "__main__":

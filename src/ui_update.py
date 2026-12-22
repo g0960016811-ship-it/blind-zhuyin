@@ -260,4 +260,17 @@ class UpdateDialog:
 
         if self._win and self._win.winfo_exists():
             self._lbl_status.config(text="更新已就緒，正在自動重啟 BlindZhuyin...", fg=ACCENT)
-        self.root.after(250, self._on_request_quit)
+
+        def _exit_now() -> None:
+            self.close()
+            # Backstop ensures frozen exe releases file lock promptly even if Tk teardown stalls
+            def _force_exit() -> None:
+                import time
+
+                time.sleep(1.8)
+                os._exit(0)
+
+            threading.Thread(target=_force_exit, daemon=True).start()
+            self._on_request_quit()
+
+        self.root.after(200, _exit_now)
