@@ -897,6 +897,8 @@ class BlindZhuyinApp:
 
     def _on_config_saved(self) -> None:
         self.ai.config = self.config
+        if self.bar:
+            self.bar.set_theme(self.config.candidate_theme, self.config.candidate_custom_bg, self.config.candidate_custom_text)
         self._refresh_learning_box()
 
     def _open_settings_threadsafe(self, tab: int = 0) -> None:
@@ -1021,6 +1023,9 @@ class BlindZhuyinApp:
             on_position_changed=self._on_position_changed,
             pinned_position=self.config.pinned_position,
             on_page_change=self._turn_candidate_page,
+            theme=self.config.candidate_theme,
+            custom_bg=self.config.candidate_custom_bg,
+            custom_text=self.config.candidate_custom_text,
         )
         self.learning_box = LearningStatusBox(
             root=self.root,

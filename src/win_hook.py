@@ -537,42 +537,58 @@ def make_window_noactivate(hwnd: int, topmost: bool = True, rounded: bool = True
         apply_win11_rounded_style(hwnd)
 
 
-def get_caret_or_window_anchor(bar_width: int = 440, bar_height: int = 76) -> Tuple[int, int]:
-    """Return ideal (x, y) screen coordinates to display the floating candidate bar."""
+def get_caret_or_window_anchor(bar_width: int = 440, bar_height: int = 76,
+                               refresh: bool = False) -> Tuple[int, int]:
+    """Position the candidate bar close to the focused field, above first."""
+    from src.candidate_anchor import focused_rect, place_candidate
+
     if user32 is None:
         return 400, 400
 
-    screen_w = user32.GetSystemMetrics(0)
-    screen_h = user32.GetSystemMetrics(1)
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT),
+                    ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
 
+    user32.MonitorFromWindow.argtypes = [HWND, wt.DWORD]
+    user32.MonitorFromWindow.restype = ctypes.c_void_p
+    user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MonitorInfo)]
+    user32.GetMonitorInfoW.restype = wt.BOOL
     fg = user32.GetForegroundWindow()
+    work = (12, 12, user32.GetSystemMetrics(0) - 12, user32.GetSystemMetrics(1) - 48)
     if fg:
+        monitor = user32.MonitorFromWindow(fg, 2)
+        mi = MonitorInfo()
+        mi.cbSize = ctypes.sizeof(mi)
+        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(mi)):
+            rc = mi.rcWork
+            work = rc.left + 4, rc.top + 4, rc.right - 4, rc.bottom - 4
         pid = wt.DWORD(0)
         tid = user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
         info = GUITHREADINFO()
         info.cbSize = ctypes.sizeof(GUITHREADINFO)
+        caret = None
         if tid and user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
             rc = info.rcCaret
-            if info.hwndCaret and (rc.right > rc.left or rc.bottom > rc.top):
-                pt = wt.POINT(rc.left, rc.bottom + 8)
+            if info.hwndCaret and rc.bottom > rc.top:
+                pt = wt.POINT(rc.left, rc.top)
                 if user32.ClientToScreen(info.hwndCaret, ctypes.byref(pt)):
-                    x = max(12, min(pt.x, screen_w - bar_width - 12))
-                    y = pt.y
-                    if y + bar_height > screen_h - 48:
-                        y = max(12, pt.y - (rc.bottom - rc.top) - bar_height - 16)
-                    return int(x), int(y)
+                    caret = (pt.x, pt.y, pt.x + max(1, rc.right - rc.left), pt.y + rc.bottom - rc.top)
+        accessible = focused_rect((fg, info.hwndFocus), refresh=refresh)
+        if accessible:
+            field, popup = accessible
+            l, t, r, b = field
+            if l < work[2] and r > work[0] and t < work[3] and b > work[1]:
+                if caret and l - 4 <= caret[0] <= r + 4 and t - 4 <= caret[1] <= b + 4:
+                    field = caret[0], t, r, b
+                return place_candidate(field, popup, work, bar_width, bar_height)
+        if caret:
+            return place_candidate(caret, None, work, bar_width, bar_height)
 
-        # Fallback: bottom-center of foreground window (works well for Chrome/LINE/Electron)
         rect = wt.RECT()
         if user32.GetWindowRect(fg, ctypes.byref(rect)):
             x = (rect.left + rect.right - bar_width) // 2
-            y = rect.bottom - bar_height - 54
-            x = max(12, min(x, screen_w - bar_width - 12))
-            y = max(12, min(y, screen_h - bar_height - 52))
-            return int(x), int(y)
-
-    # Ultimate fallback: bottom-center of primary screen
-    return max(12, (screen_w - bar_width) // 2), max(12, screen_h - bar_height - 96)
+            return max(work[0], min(x, work[2] - bar_width)), max(work[1], min(rect.bottom - bar_height - 54, work[3] - bar_height))
+    return max(work[0], (work[0] + work[2] - bar_width) // 2), max(work[1], work[3] - bar_height - 48)
 
 
 # ---------------- Low-Level Keyboard Hook ---------------- #

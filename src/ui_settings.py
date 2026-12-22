@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import colorchooser, messagebox, ttk
 from typing import Callable, Optional
 
 from src.ai_corrector import AICorrector
 from src.autostart import is_autostart_enabled, set_autostart
 from src.config import AppConfig
+from src.candidate_theme import PRESETS, CUSTOM_LABEL, contrast, palette, readable_on
 from src.decoder import FuzzyDecoder
 from src.keyboard_detect import (
     PRESET_PROFILES,
@@ -102,10 +103,91 @@ class SettingsWindow:
         self._build_stats_tab(nb)
         self._build_ai_tab(nb)
         self._build_test_tab(nb)
+        self._build_appearance_tab(nb)
 
         nb.select(initial_tab)
         self._refresh_stats()
         self.refresh_keyboard_info()
+
+    def _build_appearance_tab(self, nb: ttk.Notebook) -> None:
+        frame = ttk.Frame(nb, padding=18)
+        nb.add(frame, text=" 外觀配色 ")
+        ttk.Label(frame, text="候選字框配色", font=("Microsoft JhengHei UI", 13, "bold")).pack(anchor="w", pady=(0, 8))
+        names = {value[0]: key for key, value in PRESETS.items()}
+        names[CUSTOM_LABEL] = "custom"
+        key = self.config.candidate_theme if self.config.candidate_theme in PRESETS or self.config.candidate_theme == "custom" else "midnight"
+        label = CUSTOM_LABEL if key == "custom" else PRESETS[key][0]
+        selected = tk.StringVar(value=label)
+        custom_bg = tk.StringVar(value=self.config.candidate_custom_bg)
+        custom_text = tk.StringVar(value=self.config.candidate_custom_text)
+
+        chooser = ttk.Combobox(frame, state="readonly", textvariable=selected, values=list(names), width=26)
+        chooser.pack(anchor="w", pady=(0, 12))
+        ttk.Label(frame, text="外觀預覽").pack(anchor="w", pady=(0, 4))
+        preview = tk.Frame(frame, padx=12, pady=10)
+        preview.pack(fill="x", pady=(0, 14))
+        header = tk.Frame(preview)
+        header.pack(fill="x", pady=(0, 7))
+        dot = tk.Label(header, text="●", font=("Segoe UI", 9))
+        dot.pack(side="left")
+        bpmf = tk.Label(header, text="ㄕㄨ　ㄖㄨˋ", font=("Microsoft JhengHei UI", 10, "bold"))
+        bpmf.pack(side="left", padx=4)
+        hint = tk.Label(header, text="Tab 選字 · Alt+1–5", font=("Microsoft JhengHei UI", 9))
+        hint.pack(side="right")
+        chips = tk.Frame(preview)
+        chips.pack(fill="x")
+        words = ["1 輸入", "2 輸入的", "3 輸入到", "4 輸入法", "5 輸入地"]
+        samples = [tk.Label(chips, text=word, font=("Microsoft JhengHei UI", 10), padx=8, pady=7) for word in words]
+        for sample in samples:
+            sample.pack(side="left", padx=(0, 5))
+
+        custom_row = ttk.Frame(frame)
+        custom_row.pack(fill="x", pady=(0, 6))
+        bg_btn = tk.Button(custom_row, text="背景顏色", padx=12, relief="flat")
+        bg_btn.pack(side="left", padx=(0, 8))
+        text_btn = tk.Button(custom_row, text="文字顏色", padx=12, relief="flat")
+        text_btn.pack(side="left")
+        note = ttk.Label(frame, text="")
+        note.pack(anchor="w", pady=(0, 12))
+
+        def render(*_):
+            colors = palette(names[selected.get()], custom_bg.get(), custom_text.get())
+            bg, fg = colors["BG_MAIN"], colors["FG_TEXT"]
+            for widget in (preview, header, chips):
+                widget.configure(bg=bg)
+            dot.configure(bg=bg, fg=colors["FG_ACCENT"])
+            bpmf.configure(bg=bg, fg=colors["FG_BPMF"])
+            hint.configure(bg=bg, fg=colors["FG_MUTED"])
+            for index, sample in enumerate(samples):
+                sample.configure(bg=colors["BG_CHIP_SEL"] if index == 0 else colors["BG_CHIP_IDLE"],
+                                 fg=colors["FG_SELECTED"] if index == 0 else fg)
+            bg_btn.configure(bg=bg, fg=readable_on(bg), activebackground=bg, activeforeground=readable_on(bg))
+            text_btn.configure(bg=fg, fg=readable_on(fg), activebackground=fg, activeforeground=readable_on(fg))
+            note.configure(text="背景與文字對比偏低，請依預覽調整。" if contrast(bg, fg) < 4.5 else "配色會套用到候選框及選字提示。")
+
+        def pick(which):
+            active = palette(names[selected.get()], custom_bg.get(), custom_text.get())
+            _, chosen = colorchooser.askcolor(color=active["BG_MAIN"] if which == "bg" else active["FG_TEXT"], parent=self._win)
+            if not chosen:
+                return
+            custom_bg.set(chosen if which == "bg" else active["BG_MAIN"])
+            custom_text.set(chosen if which == "text" else active["FG_TEXT"])
+            selected.set(CUSTOM_LABEL)
+            render()
+
+        def save():
+            self.config.candidate_theme = names[selected.get()]
+            self.config.candidate_custom_bg = custom_bg.get()
+            self.config.candidate_custom_text = custom_text.get()
+            self.config.save()
+            self._on_config_saved()
+            note.configure(text="配色已套用並儲存。")
+
+        chooser.bind("<<ComboboxSelected>>", render)
+        bg_btn.configure(command=lambda: pick("bg"))
+        text_btn.configure(command=lambda: pick("text"))
+        ttk.Button(frame, text="套用配色", command=save).pack(anchor="w")
+        render()
 
     # ---------------- Tab 1: General Settings ---------------- #
 

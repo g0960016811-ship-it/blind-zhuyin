@@ -50,6 +50,9 @@ class AppConfig:
 
     # Remembered floating bar coordinates when dragged by user
     pinned_position: Optional[List[int]] = None
+    candidate_theme: str = "midnight"
+    candidate_custom_bg: str = "#FFF0F6"
+    candidate_custom_text: str = "#782D53"
 
     # Live AI / key-learning status box (right-edge collapsible arrow drawer)
     show_learning_box: bool = True
